@@ -298,9 +298,12 @@ namespace display_pair {
       return true;
     }
     const auto previous = desktop.read(false);
-    if (previous.outputs.empty() || previous.outputs.size() != static_cast<std::size_t>(std::count_if(all.outputs.begin(), all.outputs.end(), [](const auto &o) {
-                                      return o.active() != nullptr;
-                                    }))) {
+    // Windows can report no active paths between unplugging the panels and enabling
+    // the standby outputs. Require agreement with the complete device inventory.
+    const auto active_count = std::count_if(all.outputs.begin(), all.outputs.end(), [](const auto &o) {
+      return o.active() != nullptr;
+    });
+    if (previous.outputs.size() != static_cast<std::size_t>(active_count)) {
       return false;
     }
     for (const auto &o : previous.outputs) {

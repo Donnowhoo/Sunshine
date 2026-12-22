@@ -14,15 +14,25 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  version:
+    name: Stamp host version
+    runs-on: ubuntu-latest
+    outputs:
+      value: ${{ steps.stamp.outputs.value }}
+    steps:
+      - id: stamp
+        run: echo "value=$(TZ=Asia/Seoul date +%Y.%-m%d).${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+
   build-windows:
     name: Windows
+    needs: version
     permissions:
       contents: read
     uses: ./.github/workflows/ci-windows.yml
     with:
       publish_release: 'false'
       release_commit: ${{ github.sha }}
-      release_version: '2026.1223.${{ github.run_number }}'
+      release_version: ${{ needs.version.outputs.value }}
 
   publish:
     name: Publish installer

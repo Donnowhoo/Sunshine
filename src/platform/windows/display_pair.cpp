@@ -27,6 +27,8 @@ namespace display_pair {
     constexpr UINT_PTR debounce_timer = 1;  ///< One-shot display change debounce.
     constexpr UINT_PTR reconnect_timer = 2;  ///< Active only while waiting for missing connectors.
 
+    std::atomic<unsigned long long> generation {};  ///< Invalidate cached dual capture after a verified change.
+
     /// @brief CCD implementation, kept separate from decision logic for test isolation.
     struct desktop_t {
       /// @brief Fail closed on a partial inventory. Inactive outputs can still have usable routes.
@@ -34,10 +36,13 @@ namespace display_pair {
         const UINT32 flags = all ? QDC_ALL_PATHS : QDC_ONLY_ACTIVE_PATHS;
         for (unsigned attempt = 0; attempt < 4; ++attempt) {
           UINT32 paths = 0, modes = 0;
-          if (GetDisplayConfigBufferSizes(flags, &paths, &modes) != ERROR_SUCCESS || !paths || paths > 8192 || modes > 16384) {
+          if (GetDisplayConfigBufferSizes(flags, &paths, &modes) != ERROR_SUCCESS || (all && !paths) || paths > 8192 || modes > 16384) {
             throw std::runtime_error("Cannot enumerate the console desktop.");
           }
           inventory_t scan;
+          if (!paths) {
+            return scan;
+          }
           scan.raw.paths.resize(paths);
           scan.raw.modes.resize(modes);
           const auto status = QueryDisplayConfig(flags, &paths, scan.raw.paths.data(), &modes, scan.raw.modes.data(), nullptr);
@@ -205,6 +210,7 @@ namespace display_pair {
       unsigned attempts {};  ///< Rate limit for repeated driver failures.
       unsigned retries {};  ///< Limit transient enumeration retries.
       std::chrono::steady_clock::time_point epoch {};  ///< Beginning of the current change window.
+      choice_e last_pair {};  ///< Most recently verified active pair on this worker.
       bool restoring {};  ///< Restore physical geometry even when Windows already reattached both.
       std::jthread thread;  ///< Constructed last and joined before any owned handles are closed.
 
@@ -235,11 +241,9 @@ namespace display_pair {
         const auto current = map.current(profile);
         const bool was_dummy = policy.standby;
         const auto choice = policy.select(physical, dummy, !map.known(profile), current);
-        if (was_dummy && choice == choice_e::physical) {
+        if (choice != choice_e::hold && was_dummy != (choice == choice_e::dummy)) {
+          // Windows may have already enabled the new pair with default positions.
           restoring = true;
-        }
-        if (choice == choice_e::dummy) {
-          restoring = false;
         }
         remember();
         if (current != choice_e::physical || choice == choice_e::dummy) {
@@ -265,6 +269,10 @@ namespace display_pair {
             throw std::runtime_error("Display pair validation or activation failed. Check both devices.");
           }
           report(choice == choice_e::physical ? "Physical monitor pair restored." : "Standby monitor pair enabled.");
+        }
+        if (last_pair != choice) {
+          ++generation;
+          last_pair = choice;
         }
         restoring = false;
         if (choice == choice_e::physical) {
@@ -392,6 +400,10 @@ namespace display_pair {
     } catch (const std::exception &e) {
       logger(e.what());
     }
+  }
+
+  unsigned long long capture_generation() {
+    return generation.load();
   }
 
   bool enabled() {

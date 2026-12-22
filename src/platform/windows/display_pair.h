@@ -32,4 +32,6 @@ namespace display_pair {
   void manage(action_e action);
   /// @brief Return true only while a registered pair controller is running.
   bool enabled();
+  /// @brief Revision of the verified monitor pair, even when Windows reuses the same display names.
+  unsigned long long capture_generation();
 }  // namespace display_pair

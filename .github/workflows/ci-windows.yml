@@ -202,6 +202,11 @@ jobs:
           NODEJS_PATH=$(cygpath "$NODEJS_PATH")
           export PATH="$PATH:$NODEJS_PATH"
 
+          # The official bundle would replace the fork and its dual-display support.
+          update_command="scripts/sunshine-update.ps1 {tag}"
+          if [[ "$BRANCH" == "dual-monitor" ]]; then
+            update_command=""
+          fi
           mkdir -p build
           cmake \
             -B build \
@@ -211,7 +216,7 @@ jobs:
             -DCMAKE_BUILD_TYPE=RelWithDebInfo \
             -DSUNSHINE_ASSETS_DIR=assets \
             -DSUNSHINE_DEFAULT_UPDATE_SOURCE=github \
-            "-DSUNSHINE_DEFAULT_UPDATE_COMMAND=scripts/sunshine-update.ps1 {tag}" \
+            "-DSUNSHINE_DEFAULT_UPDATE_COMMAND=$update_command" \
             -DSUNSHINE_PUBLISHER_NAME="LizardByte" \
             -DSUNSHINE_PUBLISHER_WEBSITE="https://app.lizardbyte.dev" \
             -DSUNSHINE_PUBLISHER_ISSUE_URL="https://app.lizardbyte.dev/support"

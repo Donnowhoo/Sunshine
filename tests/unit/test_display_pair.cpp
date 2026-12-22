@@ -118,9 +118,17 @@ namespace {
     bool deny {};  ///< Refuse every proposed layout.
     bool wrong {};  ///< Simulate an incomplete new topology.
     int writes {};  ///< Apply attempts including rollback.
+    bool headless {};  ///< Physical outputs vanished before Windows activated the dongles.
 
     /// @brief Return simulated CCD state.
     inventory_t read(bool all) const {
+      if (headless && !writes) {
+        inventory_t pending;
+        if (all) {
+          pending.outputs = {fake_output(2, false), fake_output(3, false)};
+        }
+        return pending;
+      }
       auto map = simulated(standby, all);
       if ((all && unplug) || (!all && wrong && writes == 1)) {
         map.outputs.pop_back();
@@ -178,6 +186,22 @@ TEST(DisplayPair, FallbackResolutionAndExactPhysicalTiming) {
   EXPECT_FALSE(plan(map, p, choice_e::dummy, [](auto &) {
                  return true;
                }).has_value());
+}
+
+TEST(DisplayPair, RecoverFromNoActiveOutputsOnlyWithVerifiedDongles) {
+  auto p = simulated(false, false).snapshot();
+  ASSERT_TRUE(simulated(false, true).enroll(p));
+  fake_desktop_t api {};
+  api.headless = true;
+  const auto disconnected = api.read(true);
+  auto incomplete = disconnected;
+  incomplete.outputs.pop_back();
+  EXPECT_FALSE(transition(api, incomplete, p, choice_e::dummy, false));
+  EXPECT_FALSE(transition(api, simulated(false, true), p, choice_e::dummy, false));
+  EXPECT_EQ(api.writes, 0);
+  EXPECT_TRUE(transition(api, disconnected, p, choice_e::dummy, false));
+  EXPECT_EQ(api.writes, 1);
+  EXPECT_TRUE(api.standby);
 }
 
 TEST(DisplayPair, TransactionsAreIdempotentAndRollbackPartialActivation) {

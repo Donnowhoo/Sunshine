@@ -2155,13 +2155,13 @@ namespace platf::dxgi {
           auto status = span_output.dup.dup->GetFramePointerShape(img_data.size(), std::begin(img_data), &dummy, &shape_info);
           if (FAILED(status)) {
             BOOST_LOG(error) << "Failed to get new pointer shape [0x"sv << util::hex(status).to_string_view() << ']';
-            return capture_e::error;
+            return capture_e::capture_error;
           }
 
           auto alpha_cursor_img = make_cursor_alpha_image(img_data, shape_info);
           auto xor_cursor_img = make_cursor_xor_image(img_data, shape_info);
           if (!set_cursor_texture(device.get(), cursor_alpha, std::move(alpha_cursor_img), shape_info) || !set_cursor_texture(device.get(), cursor_xor, std::move(xor_cursor_img), shape_info)) {
-            return capture_e::error;
+            return capture_e::capture_error;
           }
           mouse_updated = true;
         }
@@ -2192,7 +2192,7 @@ namespace platf::dxgi {
           auto status = res->QueryInterface(IID_ID3D11Texture2D, (void **) &src);
           if (FAILED(status)) {
             BOOST_LOG(error) << "Couldn't query interface [0x"sv << util::hex(status).to_string_view() << ']';
-            return capture_e::error;
+            return capture_e::capture_error;
           }
 
           D3D11_TEXTURE2D_DESC desc;
@@ -2227,13 +2227,13 @@ namespace platf::dxgi {
           }
 
           if (!ensure_canvas()) {
-            return capture_e::error;
+            return capture_e::capture_error;
           }
 
           if (span_output.rect.width == span_output.source.width && span_output.rect.height == span_output.source.height) {
             device_ctx->CopySubresourceRegion(canvas.get(), 0, span_output.rect.x, span_output.rect.y, 0, src.get(), 0, nullptr);
           } else if (!draw_scaled(span_output, src)) {
-            return capture_e::error;
+            return capture_e::capture_error;
           }
           frame_updated = true;
         }
@@ -2274,13 +2274,13 @@ namespace platf::dxgi {
 
     auto d3d_img = std::static_pointer_cast<img_d3d_t>(img_out);
     if (complete_img(d3d_img.get(), false)) {
-      return capture_e::error;
+      return capture_e::capture_error;
     }
 
     texture_lock_helper lock_helper(d3d_img->capture_mutex.get());
     if (!lock_helper.lock()) {
       BOOST_LOG(error) << "Failed to lock capture texture";
-      return capture_e::error;
+      return capture_e::capture_error;
     }
     d3d_img->blank = false;
 

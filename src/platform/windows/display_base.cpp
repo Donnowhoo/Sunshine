@@ -46,6 +46,7 @@ enum _D3DKMT_GPU_PREFERENCE_QUERY_STATE : DWORD {
 using D3DKMT_GPU_PREFERENCE_QUERY_STATE = _D3DKMT_GPU_PREFERENCE_QUERY_STATE;  ///< GPU preference query state reported by D3DKMT.
 
 #include "display.h"
+#include "display_pair.h"
 #include "misc.h"
 #include "src/config.h"
 #include "src/display_device.h"
@@ -853,7 +854,8 @@ namespace platf::dxgi {
   }
 
   std::wstring span_topology_key(const std::vector<span_candidate_output_t> &outputs) {
-    std::wstring key;
+    // A physical and standby pair can share the same DISPLAY numbers and geometry.
+    std::wstring key = std::to_wstring(display_pair::capture_generation()) + L"|";
     for (const auto &output : outputs) {
       key += output.device_name + L":" + std::to_wstring(output.desktop.left) + L"," +
              std::to_wstring(output.desktop.top) + L"," + std::to_wstring(output.desktop.right) + L"," +
