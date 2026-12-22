@@ -5,6 +5,7 @@
 #pragma once
 
 // standard includes
+#include <cstddef>
 #include <memory>
 #include <optional>
 #include <set>
@@ -37,19 +38,49 @@ namespace platf::virtualhid {
     explicit input_context_t(lvh::BackendKind backend);
 
     /**
-     * @brief Recreate the shared keyboard using the runtime's current driver and license state.
+     * @brief Create enabled keyboard and mouse devices when the first stream starts.
+     */
+    void start_stream();
+
+    /**
+     * @brief Release the shared keyboard and mouse when the last stream stops.
+     */
+    void stop_stream();
+
+    /**
+     * @brief Recreate the enabled keyboard for active streams after a driver or license change.
      */
     void refresh_keyboard();
 
     /**
-     * @brief Recreate the shared mouse using the runtime's current driver and license state.
+     * @brief Recreate the enabled mouse for active streams after a driver or license change.
      */
     void refresh_mouse();
+
+    /**
+     * @brief Recreate the shared mouse for a virtual desktop and target viewport.
+     *
+     * @param desktop Full native virtual-desktop bounds.
+     * @param viewport Native bounds of the streamed display.
+     */
+    void refresh_mouse(const lvh::PointerViewport &desktop, const lvh::PointerViewport &viewport);
+
+    /**
+     * @brief Retarget the shared mouse when streamed display geometry changes.
+     *
+     * @param touch_port Desktop and viewport geometry for pointer input.
+     */
+    void update_mouse_viewport(const touch_port_t &touch_port);
 
     std::unique_ptr<lvh::Runtime> runtime;  ///< libvirtualhid runtime.
     std::unique_ptr<lvh::Keyboard> keyboard;  ///< Shared virtual keyboard.
     std::unique_ptr<lvh::Mouse> mouse;  ///< Shared virtual mouse.
+    lvh::PointerViewport mouse_desktop;  ///< Virtual-desktop bounds used to create the shared mouse.
+    lvh::PointerViewport mouse_viewport;  ///< Streamed display bounds used to create the shared mouse.
     std::vector<std::shared_ptr<struct gamepad_context_t>> gamepads {static_cast<std::size_t>(MAX_GAMEPADS)};  ///< Virtual gamepad slots.
+
+  private:
+    std::size_t active_streams = 0;  ///< Streams sharing input devices, counted on the input worker independently of retained gamepads.
   };
 
   /**
@@ -62,6 +93,13 @@ namespace platf::virtualhid {
      * @param input Global input context.
      */
     explicit client_context_t(input_context_t &input);
+
+    /**
+     * @brief Cancel active touchscreen contacts and pen input before retaining the client for resume.
+     *
+     * @param touch_port Last pointer geometry for this client.
+     */
+    void cancel_pointers(const touch_port_t &touch_port);
 
     input_context_t *global = nullptr;  ///< Shared global input context.
     std::unique_ptr<lvh::Touchscreen> touch;  ///< Per-client touchscreen.
@@ -129,6 +167,21 @@ namespace platf::virtualhid {
     const lvh::BackendCapabilities &capabilities,
     std::string_view gamepad_driver,
     bool virtualhid_licensed
+  );
+
+  /**
+   * @brief Choose a manual, model, family or capability-based libvirtualhid profile.
+   * @param metadata Controller family, optional model and capabilities reported by the client.
+   * @param configured_gamepad Configured profile name or "auto".
+   * @param motion_as_ds4 Whether unknown motion-capable controllers should use a PlayStation profile.
+   * @param touchpad_as_ds4 Whether unknown touchpad-capable controllers should use a PlayStation profile.
+   * @return Configured profile name used for allocation.
+   */
+  std::string_view select_gamepad_profile(
+    const gamepad_arrival_t &metadata,
+    std::string_view configured_gamepad,
+    bool motion_as_ds4,
+    bool touchpad_as_ds4
   );
 
   /**
@@ -240,6 +293,16 @@ namespace platf::virtualhid {
   void move_mouse(input_context_t &context, int delta_x, int delta_y);
 
   /**
+   * @brief Retarget the virtual mouse and move it relatively.
+   *
+   * @param context Input context.
+   * @param touch_port Desktop and streamed-display bounds for the pointer.
+   * @param delta_x Horizontal delta.
+   * @param delta_y Vertical delta.
+   */
+  void move_mouse(input_context_t &context, const touch_port_t &touch_port, int delta_x, int delta_y);
+
+  /**
    * @brief Move the virtual mouse absolutely inside a target touch port.
    *
    * @param context Input context.
@@ -328,5 +391,21 @@ namespace platf::virtualhid {
    * @return True when controller touchpad or motion input should be advertised.
    */
   bool configured_gamepad_supports_controller_extensions();
+
+  /**
+   * @brief Determine the logind seat targeted by this Sunshine instance.
+   *
+   * @return Value of `XDG_SEAT`, or an empty string when it is unset.
+   */
+  std::string target_seat();
+
+  /**
+   * @brief Append a seat suffix to a virtual device name for multi-seat udev rules.
+   *
+   * @param base_name Device name advertised by the libvirtualhid profile.
+   * @param seat Target logind seat.
+   * @return `base_name` unchanged for an empty seat or `seat0`, otherwise `"<base_name> (<seat>)"`.
+   */
+  std::string device_name_for_seat(std::string_view base_name, std::string_view seat);
 
 }  // namespace platf::virtualhid

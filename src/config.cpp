@@ -4,6 +4,9 @@
  */
 // standard includes
 #include <algorithm>
+#include <array>
+#include <charconv>
+#include <cstdint>
 #include <filesystem>
 #include <format>
 #include <fstream>
@@ -27,6 +30,7 @@
 #include "nvhttp.h"
 #include "platform/common.h"
 #include "rtsp.h"
+#include "sunshine/update_defaults.h"
 #include "utility.h"
 
 #ifdef _WIN32
@@ -47,7 +51,7 @@
   #include <ffnvcodec/nvEncodeAPI.h>
 #endif
 
-#if (defined(linux) || defined(__FreeBSD__)) && !defined(DOXYGEN)
+#if defined(SUNSHINE_BUILD_VAAPI) && !defined(DOXYGEN)
   // For VAAPI rate control types
   #include <va/va.h>
 #endif
@@ -75,17 +79,18 @@ namespace config {
      * @return Parsed enum value, or the setting-specific default when the text is unknown.
      */
     nvenc::nvenc_two_pass twopass_from_view(const std::string_view &preset) {
+      using enum nvenc::nvenc_two_pass;
       if (preset == "disabled") {
-        return nvenc::nvenc_two_pass::disabled;
+        return disabled;
       }
       if (preset == "quarter_res") {
-        return nvenc::nvenc_two_pass::quarter_resolution;
+        return quarter_resolution;
       }
       if (preset == "full_res") {
-        return nvenc::nvenc_two_pass::full_resolution;
+        return full_resolution;
       }
       BOOST_LOG(warning) << "config: unknown nvenc_twopass value: " << preset;
-      return nvenc::nvenc_two_pass::quarter_resolution;
+      return quarter_resolution;
     }
 
     /**
@@ -271,7 +276,9 @@ namespace config {
       _CONVERT_(balanced);
       _CONVERT_(quality);
       _CONVERT_(speed);
-#undef _CONVERT_
+#ifndef DOXYGEN
+  #undef _CONVERT_
+#endif
       return original;
     }
 
@@ -293,7 +300,9 @@ namespace config {
       _CONVERT_(cqp);
       _CONVERT_(vbr_latency);
       _CONVERT_(vbr_peak);
-#undef _CONVERT_
+#ifndef DOXYGEN
+  #undef _CONVERT_
+#endif
       return original;
     }
 
@@ -316,7 +325,9 @@ namespace config {
       _CONVERT_(transcoding);
       _CONVERT_(ultralowlatency);
       _CONVERT_(webcam);
-#undef _CONVERT_
+#ifndef DOXYGEN
+  #undef _CONVERT_
+#endif
       return original;
     }
 
@@ -383,7 +394,9 @@ namespace config {
       _CONVERT_(fast);
       _CONVERT_(faster);
       _CONVERT_(veryfast);
-#undef _CONVERT_
+#ifndef DOXYGEN
+  #undef _CONVERT_
+#endif
       return std::nullopt;
     }
 
@@ -409,7 +422,7 @@ namespace config {
   }  // namespace qsv
 
   namespace vaapi {
-#if !(defined(linux) || defined(__FreeBSD__)) || defined(DOXYGEN)
+#if !defined(SUNSHINE_BUILD_VAAPI) || defined(DOXYGEN)
     constexpr int VA_RC_CBR = 0x00000002;  ///< CBR rate control
     constexpr int VA_RC_VBR = 0x00000004;  ///< VBR rate control
     constexpr int VA_RC_CQP = 0x00000010;  ///< CQP rate control
@@ -523,34 +536,6 @@ namespace config {
     }
 
     /**
-     * @brief Parse whether VideoToolbox software encoding is allowed.
-     *
-     * @param software Whether the software encoder path is being configured.
-     * @return Parsed enum value, or the setting-specific default when the text is unknown.
-     */
-    int allow_software_from_view(const std::string_view &software) {
-      if (software == "allowed"sv || software == "forced") {
-        return 1;
-      }
-
-      return 0;
-    }
-
-    /**
-     * @brief Parse whether VideoToolbox software encoding is forced.
-     *
-     * @param software Whether the software encoder path is being configured.
-     * @return Parsed enum value, or the setting-specific default when the text is unknown.
-     */
-    int force_software_from_view(const std::string_view &software) {
-      if (software == "forced") {
-        return 1;
-      }
-
-      return 0;
-    }
-
-    /**
      * @brief Parse the VideoToolbox realtime encoder flag.
      *
      * @param rt Real-time encoder usage selector.
@@ -588,7 +573,9 @@ namespace config {
       _CONVERT_(veryfast, 10);
       _CONVERT_(superfast, 11);
       _CONVERT_(ultrafast, 12);
-#undef _CONVERT_
+#ifndef DOXYGEN
+  #undef _CONVERT_
+#endif
       return 11;  // Default to superfast
     }
   }  // namespace sw
@@ -611,7 +598,9 @@ namespace config {
       _CONVERT_(ensure_active);
       _CONVERT_(ensure_primary);
       _CONVERT_(ensure_only_display);
-#undef _CONVERT_
+#ifndef DOXYGEN
+  #undef _CONVERT_
+#endif
       return video_t::dd_t::config_option_e::disabled;  // Default to this if value is invalid
     }
 
@@ -631,8 +620,10 @@ namespace config {
       _CONVERT_(disabled);
       _CONVERT_2_ARG_(auto, automatic);
       _CONVERT_(manual);
-#undef _CONVERT_
-#undef _CONVERT_2_ARG_
+#ifndef DOXYGEN
+  #undef _CONVERT_
+  #undef _CONVERT_2_ARG_
+#endif
       return video_t::dd_t::resolution_option_e::disabled;  // Default to this if value is invalid
     }
 
@@ -652,8 +643,10 @@ namespace config {
       _CONVERT_(disabled);
       _CONVERT_2_ARG_(auto, automatic);
       _CONVERT_(manual);
-#undef _CONVERT_
-#undef _CONVERT_2_ARG_
+#ifndef DOXYGEN
+  #undef _CONVERT_
+  #undef _CONVERT_2_ARG_
+#endif
       return video_t::dd_t::refresh_rate_option_e::disabled;  // Default to this if value is invalid
     }
 
@@ -672,8 +665,10 @@ namespace config {
 #endif
       _CONVERT_(disabled);
       _CONVERT_2_ARG_(auto, automatic);
-#undef _CONVERT_
-#undef _CONVERT_2_ARG_
+#ifndef DOXYGEN
+  #undef _CONVERT_
+  #undef _CONVERT_2_ARG_
+#endif
       return video_t::dd_t::hdr_option_e::disabled;  // Default to this if value is invalid
     }
 
@@ -719,8 +714,13 @@ namespace config {
 
     0,  // hevc_mode
     0,  // av1_mode
+    0,  // mpeg2_mode
+    0,  // h263p_mode
 
     2,  // min_threads
+
+    0,  // max_stream_width
+    0,  // max_stream_height
     {
       "superfast"s,  // preset
       "zerolatency"s,  // tune
@@ -740,25 +740,23 @@ namespace config {
     },  // qsv
 
     {
-      (int) amd::usage_h264_e::ultralowlatency,  // usage (h264)
-      (int) amd::usage_hevc_e::ultralowlatency,  // usage (hevc)
-      (int) amd::usage_av1_e::ultralowlatency,  // usage (av1)
-      (int) amd::rc_h264_e::vbr_latency,  // rate control (h264)
-      (int) amd::rc_hevc_e::vbr_latency,  // rate control (hevc)
-      (int) amd::rc_av1_e::vbr_latency,  // rate control (av1)
+      std::to_underlying(amd::usage_h264_e::ultralowlatency),  // usage (h264)
+      std::to_underlying(amd::usage_hevc_e::ultralowlatency),  // usage (hevc)
+      std::to_underlying(amd::usage_av1_e::ultralowlatency),  // usage (av1)
+      std::to_underlying(amd::rc_h264_e::vbr_latency),  // rate control (h264)
+      std::to_underlying(amd::rc_hevc_e::vbr_latency),  // rate control (hevc)
+      std::to_underlying(amd::rc_av1_e::vbr_latency),  // rate control (av1)
       0,  // enforce_hrd
-      (int) amd::quality_h264_e::balanced,  // quality (h264)
-      (int) amd::quality_hevc_e::balanced,  // quality (hevc)
-      (int) amd::quality_av1_e::balanced,  // quality (av1)
+      std::to_underlying(amd::quality_h264_e::balanced),  // quality (h264)
+      std::to_underlying(amd::quality_hevc_e::balanced),  // quality (hevc)
+      std::to_underlying(amd::quality_av1_e::balanced),  // quality (av1)
       0,  // preanalysis
       1,  // vbaq
       {},  // max_au_size (disabled by default)
-      (int) amd::coder_e::_auto,  // coder
+      std::to_underlying(amd::coder_e::_auto),  // coder
     },  // amd
 
     {
-      0,
-      0,
       1,
       -1,
     },  // vt
@@ -778,6 +776,8 @@ namespace config {
     },
 
     {},  // capture
+    false,  // fp16_sdr_gamma_encoded
+    false,  // kms_vblank_capture
     {},  // encoder
     {},  // adapter_name
     {},  // output_name
@@ -807,6 +807,7 @@ namespace config {
     {},  // virtual_sink
     true,  // stream audio
     true,  // install_steam_drivers
+    false,  // external_audio
   };
 
   /**
@@ -822,6 +823,7 @@ namespace config {
     ENCRYPTION_MODE_NEVER,  // lan_encryption_mode
     ENCRYPTION_MODE_OPPORTUNISTIC,  // wan_encryption_mode
     0,  // packetsize
+    true,  // dscp_tagging
   };
 
   /**
@@ -867,6 +869,21 @@ namespace config {
     true,  // native pen/touch support
   };
 
+  sunshine_t::updates_t::updates_t():
+      source(update_defaults::source),
+      check_command(update_defaults::check_command) {
+  }
+
+  std::string sunshine_t::updates_t::enabled_command() const {
+    if (!command_enabled) {
+      return {};
+    }
+    if (!command.empty()) {
+      return command;
+    }
+    return source == update_defaults::source ? update_defaults::command : std::string {};
+  }
+
   /**
    * @brief Default top-level Sunshine configuration values used before file and CLI overrides.
    */
@@ -885,9 +902,11 @@ namespace config {
     {},  // Bind address
     platf::appdata().string() + "/sunshine.log",  // log file
     false,  // notify_pre_releases
+    {},  // updates
     true,  // system_tray
     {},  // prep commands
     {},  // csrf_allowed_origins
+    {},  // web_ui_base_path
   };
 
   /**
@@ -1017,14 +1036,13 @@ namespace config {
   /**
    * @brief Parse Sunshine configuration text into key-value entries.
    */
-  std::unordered_map<std::string, std::string> parse_config(const std::string_view &file_content) {
-    std::unordered_map<std::string, std::string> vars;
+  config_map_t parse_config(const std::string_view &file_content) {
+    config_map_t vars;
 
     auto pos = std::begin(file_content);
     auto end = std::end(file_content);
 
     while (pos < end) {
-      // auto newline = std::find_if(pos, end, [](auto ch) { return ch == '\n' || ch == '\r'; });
       TUPLE_2D(endl, var, parse_option(pos, end));
 
       pos = endl;
@@ -1036,7 +1054,7 @@ namespace config {
         continue;
       }
 
-      vars.emplace(std::move(*var));
+      vars.try_emplace(std::move(var->first), std::move(var->second));
     }
 
     return vars;
@@ -1075,15 +1093,15 @@ namespace config {
    *
    * @param vars Parsed configuration entries; consumed keys are erased.
    * @param name Configuration key to consume.
-   * @param input Destination field updated when the setting exists and parses successfully.
+   * @param destination Destination field updated when the setting exists and parses successfully.
    */
-  void string_f(std::unordered_map<std::string, std::string> &vars, const std::string &name, std::string &input) {
+  void string_f(config_map_t &vars, const std::string &name, std::string &destination) {
     auto it = vars.find(name);
     if (it == std::end(vars)) {
       return;
     }
 
-    input = std::move(it->second);
+    destination = std::move(it->second);
 
     vars.erase(it);
   }
@@ -1093,15 +1111,15 @@ namespace config {
    *
    * @param vars Parsed configuration entries; consumed keys are erased.
    * @param name Configuration key to consume.
-   * @param input Destination field updated when the setting exists and parses successfully.
+   * @param destination Destination field updated when the setting exists and parses successfully.
    * @param f Converter applied to the raw configuration string.
    */
   template<typename T, typename F>
-  void generic_f(std::unordered_map<std::string, std::string> &vars, const std::string &name, T &input, F &&f) {
+  void generic_f(config_map_t &vars, const std::string &name, T &destination, F &&f) {
     std::string tmp;
     string_f(vars, name, tmp);
     if (!tmp.empty()) {
-      input = f(tmp);
+      destination = f(tmp);
     }
   }
 
@@ -1110,16 +1128,16 @@ namespace config {
    *
    * @param vars Parsed configuration entries; consumed keys are erased.
    * @param name Configuration key to consume.
-   * @param input Destination field updated when the setting exists and parses successfully.
+   * @param destination Destination field updated when the setting exists and parses successfully.
    * @param allowed_vals Accepted string values for this setting.
    */
-  void string_restricted_f(std::unordered_map<std::string, std::string> &vars, const std::string &name, std::string &input, const std::vector<std::string_view> &allowed_vals) {
+  void string_restricted_f(config_map_t &vars, const std::string &name, std::string &destination, const std::vector<std::string_view> &allowed_vals) {
     std::string temp;
     string_f(vars, name, temp);
 
     for (auto &allowed_val : allowed_vals) {
       if (temp == allowed_val) {
-        input = std::move(temp);
+        destination = std::move(temp);
         return;
       }
     }
@@ -1132,7 +1150,7 @@ namespace config {
    * @param name Setting name.
    * @param output Parsed string list.
    */
-  void string_list_f(std::unordered_map<std::string, std::string> &vars, const std::string &name, std::vector<std::string> &output) {  // NOSONAR(cpp:S6045): transparent hasher not available for unordered_map in this codebase
+  void string_list_f(config_map_t &vars, const std::string &name, std::vector<std::string> &output) {
     std::string temp;
     string_f(vars, name, temp);
 
@@ -1158,9 +1176,9 @@ namespace config {
    *
    * @param vars Parsed configuration entries; consumed keys are erased.
    * @param name Configuration key to consume.
-   * @param input Destination field updated when the setting exists and parses successfully.
+   * @param destination Destination field updated when the setting exists and parses successfully.
    */
-  void path_f(std::unordered_map<std::string, std::string> &vars, const std::string &name, fs::path &input) {
+  void path_f(config_map_t &vars, const std::string &name, fs::path &destination) {
     // appdata needs to be retrieved once only
     static auto appdata = platf::appdata();
 
@@ -1168,14 +1186,14 @@ namespace config {
     string_f(vars, name, temp);
 
     if (!temp.empty()) {
-      input = temp;
+      destination = temp;
     }
 
-    if (input.is_relative()) {
-      input = appdata / input;
+    if (destination.is_relative()) {
+      destination = appdata / destination;
     }
 
-    auto dir = input;
+    auto dir = destination;
     dir.remove_filename();
 
     // Ensure the directories exists
@@ -1189,14 +1207,14 @@ namespace config {
    *
    * @param vars Parsed configuration entries; consumed keys are erased.
    * @param name Configuration key to consume.
-   * @param input Destination field updated when the setting exists and parses successfully.
+   * @param destination Destination field updated when the setting exists and parses successfully.
    */
-  void path_f(std::unordered_map<std::string, std::string> &vars, const std::string &name, std::string &input) {
-    fs::path temp = input;
+  void path_f(config_map_t &vars, const std::string &name, std::string &destination) {
+    fs::path temp = destination;
 
     path_f(vars, name, temp);
 
-    input = temp.string();
+    destination = temp.string();
   }
 
   /**
@@ -1221,16 +1239,16 @@ namespace config {
    *
    * @param vars Parsed configuration entries; consumed keys are erased.
    * @param name Configuration key to consume.
-   * @param input Destination field updated when the setting exists and parses successfully.
+   * @param destination Destination field updated when the setting exists and parses successfully.
    */
-  void int_f(std::unordered_map<std::string, std::string> &vars, const std::string &name, int &input) {
+  void int_f(config_map_t &vars, const std::string &name, int &destination) {
     auto it = vars.find(name);
 
     if (it == std::end(vars)) {
       return;
     }
 
-    input = parse_config_integer(it->second);
+    destination = parse_config_integer(it->second);
     vars.erase(it);
   }
 
@@ -1239,16 +1257,16 @@ namespace config {
    *
    * @param vars Parsed configuration entries; consumed keys are erased.
    * @param name Configuration key to consume.
-   * @param input Destination field updated when the setting exists and parses successfully.
+   * @param destination Destination field updated when the setting exists and parses successfully.
    */
-  void int_f(std::unordered_map<std::string, std::string> &vars, const std::string &name, std::optional<int> &input) {
+  void int_f(config_map_t &vars, const std::string &name, std::optional<int> &destination) {
     auto it = vars.find(name);
 
     if (it == std::end(vars)) {
       return;
     }
 
-    input = parse_config_integer(it->second);
+    destination = parse_config_integer(it->second);
     vars.erase(it);
   }
 
@@ -1257,15 +1275,15 @@ namespace config {
    *
    * @param vars Parsed configuration entries; consumed keys are erased.
    * @param name Configuration key to consume.
-   * @param input Destination field updated when the setting exists and parses successfully.
+   * @param destination Destination field updated when the setting exists and parses successfully.
    * @param f Converter applied to the raw configuration string.
    */
   template<class F>
-  void int_f(std::unordered_map<std::string, std::string> &vars, const std::string &name, int &input, F &&f) {
+  void int_f(config_map_t &vars, const std::string &name, int &destination, F &&f) {
     std::string tmp;
     string_f(vars, name, tmp);
     if (!tmp.empty()) {
-      input = f(tmp);
+      destination = f(tmp);
     }
   }
 
@@ -1274,15 +1292,15 @@ namespace config {
    *
    * @param vars Parsed configuration entries; consumed keys are erased.
    * @param name Configuration key to consume.
-   * @param input Destination field updated when the setting exists and parses successfully.
+   * @param destination Destination field updated when the setting exists and parses successfully.
    * @param f Converter applied to the raw configuration string.
    */
   template<class F>
-  void int_f(std::unordered_map<std::string, std::string> &vars, const std::string &name, std::optional<int> &input, F &&f) {
+  void int_f(config_map_t &vars, const std::string &name, std::optional<int> &destination, F &&f) {
     std::string tmp;
     string_f(vars, name, tmp);
     if (!tmp.empty()) {
-      input = f(tmp);
+      destination = f(tmp);
     }
   }
 
@@ -1291,28 +1309,28 @@ namespace config {
    *
    * @param vars Parsed configuration entries; consumed keys are erased.
    * @param name Configuration key to consume.
-   * @param input Destination field updated when the setting exists and parses successfully.
+   * @param destination Destination field updated when the setting exists and parses successfully.
    * @param range Inclusive range accepted for the parsed value.
    */
-  void int_between_f(std::unordered_map<std::string, std::string> &vars, const std::string &name, int &input, const std::pair<int, int> &range) {
-    int temp = input;
+  void int_between_f(config_map_t &vars, const std::string &name, int &destination, const std::pair<int, int> &range) {
+    int temp = destination;
 
     int_f(vars, name, temp);
 
     TUPLE_2D_REF(lower, upper, range);
     if (temp >= lower && temp <= upper) {
-      input = temp;
+      destination = temp;
     }
   }
 
   /**
-   * @brief Convert common textual boolean forms to a boolean value.
+   * @brief Accept only a complete affirmative word or the single digit 1, ignoring case.
    *
    * @param boolean Configuration string to classify as enabled or disabled.
    * @return True when the tested parser condition is met.
    */
-  bool to_bool(std::string &boolean) {
-    std::for_each(std::begin(boolean), std::end(boolean), [](char ch) {
+  bool is_explicitly_enabled(std::string &boolean) {
+    std::transform(std::begin(boolean), std::end(boolean), std::begin(boolean), [](unsigned char ch) {
       return (char) std::tolower(ch);
     });
 
@@ -1321,7 +1339,7 @@ namespace config {
            boolean == "enable"sv ||
            boolean == "enabled"sv ||
            boolean == "on"sv ||
-           (std::find(std::begin(boolean), std::end(boolean), '1') != std::end(boolean));
+           boolean == "1"sv;
   }
 
   /**
@@ -1329,9 +1347,9 @@ namespace config {
    *
    * @param vars Parsed configuration entries; consumed keys are erased.
    * @param name Configuration key to consume.
-   * @param input Destination field updated when the setting exists and parses successfully.
+   * @param destination Destination field updated when the setting exists and parses successfully.
    */
-  void bool_f(std::unordered_map<std::string, std::string> &vars, const std::string &name, bool &input) {
+  void bool_f(config_map_t &vars, const std::string &name, bool &destination) {
     std::string tmp;
     string_f(vars, name, tmp);
 
@@ -1339,7 +1357,8 @@ namespace config {
       return;
     }
 
-    input = to_bool(tmp);
+    // Preserve the legacy numeric shorthand for existing settings.
+    destination = tmp.contains('1') || is_explicitly_enabled(tmp);
   }
 
   /**
@@ -1347,9 +1366,9 @@ namespace config {
    *
    * @param vars Parsed configuration entries; consumed keys are erased.
    * @param name Configuration key to consume.
-   * @param input Destination field updated when the setting exists and parses successfully.
+   * @param destination Destination field updated when the setting exists and parses successfully.
    */
-  void double_f(std::unordered_map<std::string, std::string> &vars, const std::string &name, double &input) {
+  void double_f(config_map_t &vars, const std::string &name, double &destination) {
     std::string tmp;
     string_f(vars, name, tmp);
 
@@ -1364,7 +1383,7 @@ namespace config {
       return;
     }
 
-    input = val;
+    destination = val;
   }
 
   /**
@@ -1372,17 +1391,17 @@ namespace config {
    *
    * @param vars Parsed configuration entries; consumed keys are erased.
    * @param name Configuration key to consume.
-   * @param input Destination field updated when the setting exists and parses successfully.
+   * @param destination Destination field updated when the setting exists and parses successfully.
    * @param range Inclusive range accepted for the parsed value.
    */
-  void double_between_f(std::unordered_map<std::string, std::string> &vars, const std::string &name, double &input, const std::pair<double, double> &range) {
-    double temp = input;
+  void double_between_f(config_map_t &vars, const std::string &name, double &destination, const std::pair<double, double> &range) {
+    double temp = destination;
 
     double_f(vars, name, temp);
 
     TUPLE_2D_REF(lower, upper, range);
     if (temp >= lower && temp <= upper) {
-      input = temp;
+      destination = temp;
     }
   }
 
@@ -1391,9 +1410,9 @@ namespace config {
    *
    * @param vars Parsed configuration entries; consumed keys are erased.
    * @param name Configuration key to consume.
-   * @param input Destination field updated when the setting exists and parses successfully.
+   * @param destination Destination field updated when the setting exists and parses successfully.
    */
-  void list_string_f(std::unordered_map<std::string, std::string> &vars, const std::string &name, std::vector<std::string> &input) {
+  void list_string_f(config_map_t &vars, const std::string &name, std::vector<std::string> &destination) {
     std::string string;
     string_f(vars, name, string);
 
@@ -1401,7 +1420,7 @@ namespace config {
       return;
     }
 
-    input.clear();
+    destination.clear();
 
     auto begin = std::cbegin(string);
     if (*begin == '[') {
@@ -1420,7 +1439,7 @@ namespace config {
       } else if (*pos == ']') {
         break;
       } else if (*pos == ',') {
-        input.emplace_back(begin, pos);
+        destination.emplace_back(begin, pos);
         pos = begin = std::find_if_not(pos + 1, std::cend(string), whitespace);
       } else {
         ++pos;
@@ -1428,7 +1447,7 @@ namespace config {
     }
 
     if (pos != begin) {
-      input.emplace_back(begin, pos);
+      destination.emplace_back(begin, pos);
     }
   }
 
@@ -1437,9 +1456,9 @@ namespace config {
    *
    * @param vars Parsed configuration entries; consumed keys are erased.
    * @param name Configuration key to consume.
-   * @param input Destination field updated when the setting exists and parses successfully.
+   * @param destination Destination field updated when the setting exists and parses successfully.
    */
-  void list_prep_cmd_f(std::unordered_map<std::string, std::string> &vars, const std::string &name, std::vector<prep_cmd_t> &input) {
+  void list_prep_cmd_f(config_map_t &vars, const std::string &name, std::vector<prep_cmd_t> &destination) {
     std::string string;
     string_f(vars, name, string);
 
@@ -1461,7 +1480,7 @@ namespace config {
       auto undo_cmd = prep_cmd.get_optional<std::string>("undo"s);
       auto elevated = prep_cmd.get_optional<bool>("elevated"s);
 
-      input.emplace_back(do_cmd.value_or(""), undo_cmd.value_or(""), elevated.value_or(false));
+      destination.emplace_back(do_cmd.value_or(""), undo_cmd.value_or(""), elevated.value_or(false));
     }
   }
 
@@ -1470,9 +1489,9 @@ namespace config {
    *
    * @param vars Parsed configuration entries; consumed keys are erased.
    * @param name Configuration key to consume.
-   * @param input Destination field updated when the setting exists and parses successfully.
+   * @param destination Destination field updated when the setting exists and parses successfully.
    */
-  void list_int_f(std::unordered_map<std::string, std::string> &vars, const std::string &name, std::vector<int> &input) {
+  void list_int_f(config_map_t &vars, const std::string &name, std::vector<int> &destination) {
     std::vector<std::string> list;
     list_string_f(vars, name, list);
 
@@ -1484,7 +1503,7 @@ namespace config {
     // The framerate list must be cleared before adding values from the file configuration.
     // If the list is not cleared, then the specified parameters do not affect the behavior of the sunshine server.
     // That is, if you set only 30 fps in the configuration file, it will not work because by default, during initialization the list includes 10, 30, 60, 90 and 120 fps.
-    input.clear();
+    destination.clear();
     for (auto &el : list) {
       std::string_view val = el;
 
@@ -1501,7 +1520,7 @@ namespace config {
       } else {
         tmp = (int) util::from_view(val);
       }
-      input.emplace_back(tmp);
+      destination.emplace_back(tmp);
     }
   }
 
@@ -1510,9 +1529,9 @@ namespace config {
    *
    * @param vars Parsed configuration entries; consumed keys are erased.
    * @param name Configuration key to consume.
-   * @param input Destination field updated when the setting exists and parses successfully.
+   * @param destination Destination field updated when the setting exists and parses successfully.
    */
-  void map_int_int_f(std::unordered_map<std::string, std::string> &vars, const std::string &name, std::unordered_map<int, int> &input) {
+  void map_int_int_f(config_map_t &vars, const std::string &name, std::unordered_map<int, int> &destination) {
     std::vector<int> list;
     list_int_f(vars, name, list);
 
@@ -1527,7 +1546,7 @@ namespace config {
       auto key = list[x++];
       auto val = list[x++];
 
-      input.emplace(key, val);
+      destination.emplace(key, val);
     }
   }
 
@@ -1585,7 +1604,7 @@ namespace config {
   /**
    * @brief Log parsed configuration entries and optionally record them as modified.
    */
-  void log_config_settings(const std::unordered_map<std::string, std::string> &vars, bool save) {
+  void log_config_settings(const config_map_t &vars, bool save) {
     for (auto &[name, val] : vars) {
       bool is_redacted = std::ranges::find(config::redacted_config, name) != config::redacted_config.end();
 
@@ -1597,18 +1616,127 @@ namespace config {
     }
   }
 
+  std::optional<std::string> normalize_web_ui_base_path(const std::string_view value) {
+    constexpr std::size_t max_length = 256;
+    constexpr std::array server_prefixes {"api"sv, "assets"sv, "images"sv};
+
+    if (value.empty() || value == "/"sv) {
+      return std::string {};
+    }
+    if (value.size() > max_length || value.front() != '/') {
+      return std::nullopt;
+    }
+
+    auto path = value.substr(1);
+    if (path.ends_with('/')) {
+      path.remove_suffix(1);
+    }
+
+    const auto is_allowed = [](const char ch) {
+      return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '-' || ch == '.' || ch == '_' || ch == '~';
+    };
+
+    std::string normalized;
+    std::size_t start = 0;
+    while (start <= path.size()) {
+      const auto end = std::min(path.find('/', start), path.size());
+      const auto segment = path.substr(start, end - start);
+      if (segment.empty() || segment == "."sv || segment == ".."sv || !std::ranges::all_of(segment, is_allowed)) {
+        return std::nullopt;
+      }
+      if (normalized.empty() && std::ranges::find(server_prefixes, segment) != server_prefixes.end()) {
+        return std::nullopt;
+      }
+
+      normalized += '/';
+      normalized += segment;
+      start = end + 1;
+    }
+
+    // The direct Web UI's Logout action navigates to "/logout", which a mount at that exact path would take over
+    if (normalized == "/logout"sv) {
+      return std::nullopt;
+    }
+    return normalized;
+  }
+
+  bool cap_stream_resolution(int &width, int &height) {
+    if (video.max_stream_width <= 0 || video.max_stream_height <= 0 || width <= 0 || height <= 0 || (width <= video.max_stream_width && height <= video.max_stream_height)) {
+      return false;
+    }
+
+    // Scale by whichever dimension is further over its limit, in integer math so that dimension
+    // lands exactly on the cap.
+    const std::int64_t w = width;
+    const std::int64_t h = height;
+    const bool width_limited = w * video.max_stream_height >= h * video.max_stream_width;
+    const auto scaled_width = width_limited ? video.max_stream_width : static_cast<int>(w * video.max_stream_height / h);
+    const auto scaled_height = width_limited ? static_cast<int>(h * video.max_stream_width / w) : video.max_stream_height;
+    // Encoders and decoders expect even dimensions
+    const int capped_width = std::max(2, scaled_width & ~1);
+    const int capped_height = std::max(2, scaled_height & ~1);
+    BOOST_LOG(info) << "Capping stream resolution: "sv << width << 'x' << height
+                    << " -> "sv << capped_width << 'x' << capped_height;
+    width = capped_width;
+    height = capped_height;
+    return true;
+  }
+
+  /**
+   * @brief Parse a `<width>x<height>` resolution string.
+   *
+   * @param value Resolution text such as `2560x1440`.
+   * @param width Parsed width, written only on success.
+   * @param height Parsed height, written only on success.
+   * @return `true` when both dimensions are at least 2, the smallest even size the cap can produce.
+   */
+  bool parse_stream_resolution(const std::string_view &value, int &width, int &height) {
+    const auto separator = value.find('x');
+    if (separator == std::string::npos) {
+      return false;
+    }
+
+    const auto *const begin = value.data();
+    const auto *const end = begin + value.size();
+
+    int parsed_width = 0;
+    const auto [width_end, width_ec] = std::from_chars(begin, begin + separator, parsed_width);
+    if (width_ec != std::errc {} || width_end != begin + separator || parsed_width < 2) {
+      return false;
+    }
+
+    int parsed_height = 0;
+    const auto [height_end, height_ec] = std::from_chars(begin + separator + 1, end, parsed_height);
+    if (height_ec != std::errc {} || height_end != end || parsed_height < 2) {
+      return false;
+    }
+
+    width = parsed_width;
+    height = parsed_height;
+    return true;
+  }
+
   /**
    * @brief Apply parsed configuration entries to the global runtime configuration.
    *
    * @param vars Parsed configuration entries; consumed keys are erased.
    */
-  void apply_config(std::unordered_map<std::string, std::string> &&vars) {
+  void apply_config(config_map_t &&vars) {
     log_config_settings(vars, true);
 
     int_f(vars, "qp", video.qp);
     int_between_f(vars, "hevc_mode", video.hevc_mode, {0, 3});
     int_between_f(vars, "av1_mode", video.av1_mode, {0, 3});
+    int_between_f(vars, "mpeg2_mode", video.mpeg2_mode, {0, 2});
+    int_between_f(vars, "h263p_mode", video.h263p_mode, {0, 2});
     int_f(vars, "min_threads", video.min_threads);
+
+    std::string max_stream_resolution;
+    string_f(vars, "max_stream_resolution", max_stream_resolution);
+    if (!max_stream_resolution.empty() && !parse_stream_resolution(max_stream_resolution, video.max_stream_width, video.max_stream_height)) {
+      BOOST_LOG(warning) << "max_stream_resolution must be formatted as <width>x<height>, e.g. 2560x1440: "sv << max_stream_resolution;
+    }
+
     string_f(vars, "sw_preset", video.sw.sw_preset);
     if (!video.sw.sw_preset.empty()) {
       video.sw.svtav1_preset = sw::svtav1_preset_from_view(video.sw.sw_preset);
@@ -1676,8 +1804,6 @@ namespace config {
     }
 
     int_f(vars, "vt_coder", video.vt.vt_coder, vt::coder_from_view);
-    int_f(vars, "vt_software", video.vt.vt_allow_sw, vt::allow_software_from_view);
-    int_f(vars, "vt_software", video.vt.vt_require_sw, vt::force_software_from_view);
     int_f(vars, "vt_realtime", video.vt.vt_realtime, vt::rt_from_view);
 
     std::string vaapi_quality;
@@ -1706,6 +1832,8 @@ namespace config {
     }
 
     string_f(vars, "capture", video.capture);
+    bool_f(vars, "fp16_sdr_gamma_encoded", video.fp16_sdr_gamma_encoded);
+    bool_f(vars, "kms_vblank_capture", video.kms_vblank_capture);
     string_f(vars, "encoder", video.encoder);
     string_f(vars, "adapter_name", video.adapter_name);
     string_f(vars, "output_name", video.output_name);
@@ -1751,6 +1879,7 @@ namespace config {
     string_f(vars, "virtual_sink", audio.virtual_sink);
     bool_f(vars, "stream_audio", audio.stream);
     bool_f(vars, "install_steam_audio_drivers", audio.install_steam_drivers);
+    bool_f(vars, "external_audio", audio.external_audio);
 
     string_restricted_f(vars, "origin_web_ui_allowed", nvhttp.origin_web_ui_allowed, {"pc"sv, "lan"sv, "wan"sv});
 
@@ -1779,6 +1908,16 @@ namespace config {
       BOOST_LOG(warning) << "Please refer to: https://docs.lizardbyte.dev/projects/sunshine/latest/md_docs_2configuration.html#csrf_allowed_origins"sv;
     }
 
+    std::string web_ui_base_path;
+    string_f(vars, "web_ui_base_path", web_ui_base_path);
+    if (auto normalized = normalize_web_ui_base_path(web_ui_base_path)) {
+      sunshine.web_ui_base_path = std::move(*normalized);
+    } else {
+      sunshine.web_ui_base_path.clear();
+      BOOST_LOG(warning) << "Invalid 'web_ui_base_path' rejected, serving the Web UI from the root: "sv << web_ui_base_path;
+      BOOST_LOG(warning) << "Please refer to: https://docs.lizardbyte.dev/projects/sunshine/latest/md_docs_2configuration.html#web_ui_base_path"sv;
+    }
+
     int to = -1;
     int_between_f(vars, "ping_timeout", to, {-1, std::numeric_limits<int>::max()});
     if (to != -1) {
@@ -1788,6 +1927,7 @@ namespace config {
     int_between_f(vars, "lan_encryption_mode", stream.lan_encryption_mode, {0, 2});
     int_between_f(vars, "wan_encryption_mode", stream.wan_encryption_mode, {0, 2});
     int_between_f(vars, "packetsize", stream.packetsize, {0, PACKETSIZE_MAX});
+    bool_f(vars, "dscp_tagging", stream.dscp_tagging);
 
     path_f(vars, "file_apps", stream.file_apps);
 #ifndef __ANDROID__
@@ -1802,7 +1942,7 @@ namespace config {
     }
 #endif
 
-    int_between_f(vars, "fec_percentage", stream.fec_percentage, {1, 255});
+    int_between_f(vars, "fec_percentage", stream.fec_percentage, {0, 100});
 
     map_int_int_f(vars, "keybindings"s, input.keybindings);
 
@@ -1862,7 +2002,17 @@ namespace config {
     bool_f(vars, "high_resolution_scrolling", input.high_resolution_scrolling);
     bool_f(vars, "native_pen_touch", input.native_pen_touch);
 
-    bool_f(vars, "notify_pre_releases", sunshine.notify_pre_releases);
+    // Both flags can affect which release gets installed. Keep legacy numeric shorthand out of update decisions.
+    const auto update_flag = [](std::string &value) {
+      value.erase(value.find_last_not_of(" \t") + 1);
+      return is_explicitly_enabled(value);
+    };
+    generic_f(vars, "notify_pre_releases", sunshine.notify_pre_releases, update_flag);
+    string_f(vars, "update_source", sunshine.updates.source);
+    string_f(vars, "update_check_command", sunshine.updates.check_command);
+    int_between_f(vars, "update_check_interval", sunshine.updates.interval, {0, 8760});
+    generic_f(vars, "update_command_enabled", sunshine.updates.command_enabled, update_flag);
+    string_f(vars, "update_command", sunshine.updates.command);
     bool_f(vars, "system_tray", sunshine.system_tray);
 
     int port = sunshine.port;
@@ -1967,7 +2117,7 @@ namespace config {
    * @brief Parse serialized text into the corresponding runtime representation.
    */
   int parse(int argc, char *argv[]) {
-    std::unordered_map<std::string, std::string> cmd_vars;
+    config_map_t cmd_vars;
 #ifdef _WIN32
     bool shortcut_launch = false;
     bool service_admin_launch = false;
@@ -2000,7 +2150,7 @@ namespace config {
           return -1;
         }
       } else {
-        auto line_end = line + strlen(line);
+        auto line_end = line + strlen(line);  // NOSONAR(cpp:S5813): Every argv entry is a null-terminated string.
 
         auto pos = std::find(line, line_end, '=');
         if (pos == line_end) {
@@ -2019,7 +2169,7 @@ namespace config {
             cmd_vars.erase(it);
           }
 
-          cmd_vars.emplace(std::move(*var));
+          cmd_vars.try_emplace(std::move(var->first), std::move(var->second));
         }
       }
     }
@@ -2038,7 +2188,7 @@ namespace config {
       auto vars = parse_config(file_handler::read_file(sunshine.config_file.c_str()));
 
       for (auto &[name, value] : cmd_vars) {
-        vars.insert_or_assign(std::move(name), std::move(value));
+        vars.insert_or_assign(name, std::move(value));
       }
 
       // Apply the config. Note: This will try to create any paths
@@ -2081,14 +2231,14 @@ namespace config {
     if (shortcut_launch) {
       if (!service_ctrl::is_service_running()) {
         // If the service isn't running, relaunch ourselves as admin to start it
-        WCHAR executable[MAX_PATH];
-        GetModuleFileNameW(nullptr, executable, ARRAYSIZE(executable));
+        std::array<WCHAR, MAX_PATH> executable;
+        GetModuleFileNameW(nullptr, executable.data(), executable.size());
 
         SHELLEXECUTEINFOW shell_exec_info {};
         shell_exec_info.cbSize = sizeof(shell_exec_info);
         shell_exec_info.fMask = SEE_MASK_NOASYNC | SEE_MASK_NO_CONSOLE | SEE_MASK_NOCLOSEPROCESS;
         shell_exec_info.lpVerb = L"runas";
-        shell_exec_info.lpFile = executable;
+        shell_exec_info.lpFile = executable.data();
         shell_exec_info.lpParameters = L"--shortcut-admin";
         shell_exec_info.nShow = SW_NORMAL;
         if (!ShellExecuteExW(&shell_exec_info)) {

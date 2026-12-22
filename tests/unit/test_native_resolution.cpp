@@ -2,8 +2,10 @@
  * @file tests/unit/test_native_resolution.cpp
  * @brief Native span resolution planning and recovery transaction tests without display changes.
  */
+// test includes
 #include "../tests_common.h"
 
+// local includes
 #include <src/native_resolution.h>
 
 namespace {

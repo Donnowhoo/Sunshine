@@ -22,7 +22,7 @@ jobs:
     with:
       publish_release: 'false'
       release_commit: ${{ github.sha }}
-      release_version: '2026.1008.${{ github.run_number }}'
+      release_version: '2026.1223.${{ github.run_number }}'
 
   publish:
     name: Publish installer
@@ -38,11 +38,19 @@ jobs:
           pattern: build-Windows-AMD64
           merge-multiple: true
 
+      - name: Download x64 installer
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: msi-Windows-AMD64
+          path: artifacts
+
       - name: Publish dual monitor release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          ls -l artifacts
+          test -s artifacts/Sunshine-Windows-AMD64-installer.msi
+          test -s artifacts/Sunshine-Windows-AMD64-lite.zip
+          unzip -tq artifacts/Sunshine-Windows-AMD64-lite.zip
           gh release delete dual-monitor-latest -R "${{ github.repository }}" --yes --cleanup-tag || true
           files=$(find artifacts -maxdepth 1 -type f \( -name '*.exe' -o -name '*.msi' -o -name '*.zip' \) ! -name '*debuginfo*')
           gh release create dual-monitor-latest $files \
@@ -50,4 +58,4 @@ jobs:
             --prerelease \
             --target "${{ github.sha }}" \
             --title "Sunshine dual monitor build (${GITHUB_SHA::7})" \
-            --notes "Sunshine with spanned dual monitor capture. Install on the host PC."
+            --notes "Windows x64 host with built-in dual monitor pairing. Use the Sunshine tray menu to enroll displays at the host."

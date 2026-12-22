@@ -2,9 +2,11 @@
  * @file tests/unit/test_span_policy.cpp
  * @brief Test spanned capture recovery decisions without a GPU.
  */
-#include "src/span_policy.h"
+// test includes
+#include "../tests_common.h"
 
-#include <gtest/gtest.h>
+// local includes
+#include "src/span_policy.h"
 
 TEST(SpanPolicy, MatchingSdrOutputsAreSupported) {
   EXPECT_TRUE(platf::span_outputs_supported({{true, true, 0}, {true, true, 0}}));

@@ -13,7 +13,7 @@
 #include <vector>
 
 // local includes
-#include "src/boost_process_compat.h"
+#include "src/compat/boost_process.h"
 #include "src/platform/common.h"
 
 // Test data structure for parameterized testing
@@ -76,17 +76,7 @@ protected:
       return {-1, "Failed to create temporary file for output"};
     }
 
-    // Run the command using the existing platf::run_command function
-    auto child = platf::run_command(
-      false,  // not elevated
-      false,  // not interactive
-      cmd,
-      effective_working_dir,
-      env,
-      temp_file,
-      ec,
-      nullptr  // no process group
-    );
+    auto child = platf::run_command(cmd, effective_working_dir, env, temp_file, ec);
 
     if (ec) {
       std::fclose(temp_file);
@@ -143,6 +133,20 @@ TEST_P(ExternalCommandTest, RunExternalCommand) {
   }
 }
 
+/**
+ * @brief Helper commands must not request elevation, a console or a process group by default.
+ */
+TEST(CommandLaunch, DefaultsToUnprivilegedBackgroundExecution) {
+  const platf::launch_options_t options;
+  EXPECT_FALSE(options.elevated);
+  EXPECT_FALSE(options.interactive);
+  EXPECT_FALSE(options.redact_command);
+  EXPECT_EQ(options.group, nullptr);
+#ifdef _WIN32
+  EXPECT_FALSE(options.inherit_job);
+#endif
+}
+
 // Platform-specific command strings
 constexpr auto SIMPLE_COMMAND = IS_WINDOWS ? "where cmd" : "which sh";
 
@@ -164,16 +168,52 @@ INSTANTIATE_TEST_SUITE_P(
   ExternalCommandTest,
   ::testing::Values(
     UDEV_TESTS
-      // Cross-platform tests with xfail on Windows CI
       ExternalCommandTestData {
-        SIMPLE_COMMAND,
-        "all",
+        "sh tests/scripts/test_additional_install.sh success",
+        "linux",
         true,
-        "Simple command test",
-        "",  // working_directory
-        IS_WINDOWS,  // xfail_condition
-        "Simple command test fails on Windows CI environment"  // xfail_reason
+        "Flatpak installer preserves packaged files"
       },
+    ExternalCommandTestData {
+      "sh tests/scripts/test_additional_install.sh literal",
+      "linux",
+      true,
+      "Flatpak installer preserves literal shell syntax"
+    },
+    ExternalCommandTestData {
+      "sh tests/scripts/test_additional_install.sh modules",
+      "linux",
+      true,
+      "Flatpak installer stops after module configuration failure"
+    },
+    ExternalCommandTestData {
+      "sh tests/scripts/test_additional_install.sh missing",
+      "linux",
+      true,
+      "Flatpak installer stops after missing udev rules"
+    },
+    ExternalCommandTestData {
+      "sh tests/scripts/test_additional_install.sh rules",
+      "linux",
+      true,
+      "Flatpak installer stops after udev installation failure"
+    },
+    ExternalCommandTestData {
+      "sh tests/scripts/test_additional_install.sh reload",
+      "linux",
+      true,
+      "Flatpak installer stops after udev reload failure"
+    },
+    // Cross-platform tests with xfail on Windows CI
+    ExternalCommandTestData {
+      SIMPLE_COMMAND,
+      "all",
+      true,
+      "Simple command test",
+      "",  // working_directory
+      IS_WINDOWS,  // xfail_condition
+      "Simple command test fails on Windows CI environment"  // xfail_reason
+    },
     // Cross-platform failing test
     ExternalCommandTestData {
       "non_existent_command_12345",

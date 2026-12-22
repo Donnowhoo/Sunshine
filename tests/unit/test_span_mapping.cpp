@@ -2,9 +2,11 @@
  * @file tests/unit/test_span_mapping.cpp
  * @brief Regression tests for spanned display mouse mapping.
  */
-#include "src/platform/common.h"
+// test includes
+#include "../tests_common.h"
 
-#include <gtest/gtest.h>
+// local includes
+#include "src/platform/common.h"
 
 TEST(SpanMapping, AdjacentHorizontalEdgeUsesRightDisplay) {
   const std::vector<platf::span_map_entry_t> map {

@@ -2,22 +2,37 @@
  * @file src/platform/windows/misc.cpp
  * @brief Miscellaneous definitions for Windows.
  */
+
+// TODO: Revisit this override when formalizing the Windows 11 minimum API target.
+#ifndef NTDDI_VERSION
+  /**
+   * @def NTDDI_VERSION
+   * @brief Target Windows 10 APIs before Boost or Windows headers select a default.
+   */
+  #define NTDDI_VERSION NTDDI_WIN10
+#endif
+
 // standard includes
+#include <array>
 #include <csignal>
 #include <filesystem>
+#include <format>
 #include <iomanip>
 #include <iterator>
+#include <mutex>
 #include <set>
 #include <sstream>
+#include <utility>
 #include <vector>
 
 // lib includes
 #include <boost/algorithm/string.hpp>
 #include <boost/asio/ip/address.hpp>
 #include <boost/program_options/parsers.hpp>
+#include <boost/range/algorithm/find_if.hpp>
 
 // local includes required before platform includes
-#include "src/boost_process_compat.h"
+#include "src/compat/boost_process.h"
 
 // platform includes
 // prevent clang format from "optimizing" the header include order
@@ -34,16 +49,8 @@
 #include <WS2tcpip.h>
 #include <WtsApi32.h>
 #include <sddl.h>
-// clang-format on
-
-// Boost overrides NTDDI_VERSION, so we re-override it here
-#undef NTDDI_VERSION
-/**
- * @def NTDDI_VERSION
- * @brief Macro for NTDDI VERSION.
- */
-#define NTDDI_VERSION NTDDI_WIN10
 #include <Shlwapi.h>
+// clang-format on
 
 // local includes
 #include "misc.h"
@@ -99,7 +106,7 @@ extern "C" {
 
 namespace {
 
-  std::atomic<bool> used_nt_set_timer_resolution = false;
+  std::atomic used_nt_set_timer_resolution = false;
 
   bool nt_set_timer_resolution_max() {
     ULONG maximum;
@@ -160,38 +167,42 @@ namespace platf {
   decltype(WlanSetInterface) *fn_WlanSetInterface = nullptr;  ///< Fn wlan set interface.
 
   std::filesystem::path appdata() {
-    WCHAR sunshine_path[MAX_PATH];
-    GetModuleFileNameW(nullptr, sunshine_path, _countof(sunshine_path));
-    return std::filesystem::path {sunshine_path}.remove_filename() / L"config"sv;
+    std::array<WCHAR, MAX_PATH> sunshine_path;
+    GetModuleFileNameW(nullptr, sunshine_path.data(), sunshine_path.size());
+    return std::filesystem::path {sunshine_path.data()}.remove_filename() / L"config"sv;
+  }
+
+  /**
+   * @brief XDG Portal token path (unused on Windows).
+   *
+   * @return Path of portal_token in appdata path.
+   */
+  std::filesystem::path get_xdg_restore_token_path() {
+    return appdata() / "portal_token";
   }
 
   std::string from_sockaddr(const sockaddr *const socket_address) {
-    char data[INET6_ADDRSTRLEN] = {};
+    std::array<char, INET6_ADDRSTRLEN> data = {};
 
-    auto family = socket_address->sa_family;
-    if (family == AF_INET6) {
-      inet_ntop(AF_INET6, &((sockaddr_in6 *) socket_address)->sin6_addr, data, INET6_ADDRSTRLEN);
+    if (auto family = socket_address->sa_family; family == AF_INET6) {
+      inet_ntop(AF_INET6, &((const sockaddr_in6 *) socket_address)->sin6_addr, data.data(), INET6_ADDRSTRLEN);
     } else if (family == AF_INET) {
-      inet_ntop(AF_INET, &((sockaddr_in *) socket_address)->sin_addr, data, INET_ADDRSTRLEN);
+      inet_ntop(AF_INET, &((const sockaddr_in *) socket_address)->sin_addr, data.data(), INET_ADDRSTRLEN);
     }
 
-    return std::string {data};
+    return std::string {data.data()};
   }
 
   std::pair<std::uint16_t, std::string> from_sockaddr_ex(const sockaddr *const ip_addr) {
-    char data[INET6_ADDRSTRLEN] = {};
-
     auto family = ip_addr->sa_family;
     std::uint16_t port = 0;
     if (family == AF_INET6) {
-      inet_ntop(AF_INET6, &((sockaddr_in6 *) ip_addr)->sin6_addr, data, INET6_ADDRSTRLEN);
-      port = ((sockaddr_in6 *) ip_addr)->sin6_port;
+      port = ((const sockaddr_in6 *) ip_addr)->sin6_port;
     } else if (family == AF_INET) {
-      inet_ntop(AF_INET, &((sockaddr_in *) ip_addr)->sin_addr, data, INET_ADDRSTRLEN);
-      port = ((sockaddr_in *) ip_addr)->sin_port;
+      port = ((const sockaddr_in *) ip_addr)->sin_port;
     }
 
-    return {port, std::string {data}};
+    return {port, from_sockaddr(ip_addr)};
   }
 
   /**
@@ -200,19 +211,19 @@ namespace platf {
    * @return Adapter-address list populated by GetAdaptersAddresses.
    */
   adapteraddrs_t get_adapteraddrs() {
-    adapteraddrs_t info {nullptr};
+    adapteraddrs_t adapter_addresses {nullptr};
     ULONG size = 0;
 
-    while (GetAdaptersAddresses(AF_UNSPEC, 0, nullptr, info.get(), &size) == ERROR_BUFFER_OVERFLOW) {
-      info.reset((PIP_ADAPTER_ADDRESSES) malloc(size));
+    while (GetAdaptersAddresses(AF_UNSPEC, 0, nullptr, adapter_addresses.get(), &size) == ERROR_BUFFER_OVERFLOW) {
+      adapter_addresses.reset((PIP_ADAPTER_ADDRESSES) malloc(size));
     }
 
-    return info;
+    return adapter_addresses;
   }
 
   std::string get_mac_address(const std::string_view &address) {
-    adapteraddrs_t info = get_adapteraddrs();
-    for (auto adapter_pos = info.get(); adapter_pos != nullptr; adapter_pos = adapter_pos->Next) {
+    adapteraddrs_t adapter_addresses = get_adapteraddrs();
+    for (auto adapter_pos = adapter_addresses.get(); adapter_pos != nullptr; adapter_pos = adapter_pos->Next) {
       for (auto addr_pos = adapter_pos->FirstUnicastAddress; addr_pos != nullptr; addr_pos = addr_pos->Next) {
         if (adapter_pos->PhysicalAddressLength != 0 && address == from_sockaddr(addr_pos->Address.lpSockaddr)) {
           std::stringstream mac_addr;
@@ -257,11 +268,11 @@ namespace platf {
    * @brief Write status details to the log.
    */
   void print_status(const std::string_view &prefix, HRESULT status) {
-    char err_string[1024];
+    std::array<char, 1024> err_string;
 
-    DWORD bytes = FormatMessage(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, nullptr, status, MAKELANGID(LANG_NEUTRAL, SUBLANG_DEFAULT), err_string, sizeof(err_string), nullptr);
+    DWORD bytes = FormatMessage(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, nullptr, status, MAKELANGID(LANG_NEUTRAL, SUBLANG_DEFAULT), err_string.data(), err_string.size(), nullptr);
 
-    BOOST_LOG(error) << prefix << ": "sv << std::string_view {err_string, bytes};
+    BOOST_LOG(error) << prefix << ": "sv << std::string_view {err_string.data(), bytes};
   }
 
   /**
@@ -370,6 +381,8 @@ namespace platf {
   /**
    * @brief Merge user environment variables into a Windows environment block.
    *
+   * Existing variable names retain their spelling when matched case-insensitively.
+   *
    * @param env Environment variables for the child process.
    * @param shell_token Shell token.
    * @return True when the user environment block was merged into `env`.
@@ -382,14 +395,14 @@ namespace platf {
     }
 
     // Parse the environment block and populate env
-    for (auto c = (PWCHAR) env_block; *c != UNICODE_NULL; c += wcslen(c) + 1) {
+    for (auto c = (PWCHAR) env_block; *c != UNICODE_NULL; c += wcslen(c) + 1) {  // NOSONAR(cpp:S5813): CreateEnvironmentBlock returns null-terminated Unicode entries.
       // Environment variable entries end with a null-terminator, so std::wstring() will get an entire entry.
       std::string env_tuple = utf_utils::to_utf8(std::wstring {c});
       std::string env_name = env_tuple.substr(0, env_tuple.find('='));
       std::string env_val = env_tuple.substr(env_tuple.find('=') + 1);
 
       // Perform a case-insensitive search to see if this variable name already exists
-      if (auto itr = std::find_if(env.begin(), env.end(), [&](const auto &e) {
+      if (auto itr = boost::range::find_if(env, [&env_name](const auto &e) {
             return boost::iequals(e.get_name(), env_name);
           });
           itr != env.end()) {
@@ -530,12 +543,12 @@ namespace platf {
   /**
    * @brief Create a `bp::child` object from the results of launching a process.
    * @param process_launched A boolean indicating if the launch was successful.
-   * @param cmd The command that was used to launch the process.
+   * @param cmd Display text for the launched command, redacted when requested.
    * @param ec A reference to an `std::error_code` object that will store any error that occurred during the launch.
    * @param process_info A reference to a `PROCESS_INFORMATION` structure that contains information about the new process.
    * @return A `bp::child` object representing the new process, or an empty `bp::child` object if the launch failed.
    */
-  bp::child create_boost_child_from_results(bool process_launched, const std::string &cmd, std::error_code &ec, PROCESS_INFORMATION &process_info) {
+  bp::child create_boost_child_from_results(bool process_launched, std::string_view cmd, std::error_code &ec, PROCESS_INFORMATION &process_info) {
     // Use RAII to ensure the process is closed when we're done with it, even if there was an error.
     auto close_process_handles = util::fail_guard([process_launched, process_info]() {
       if (process_launched) {
@@ -623,7 +636,7 @@ namespace platf {
 
     if (file) {
       // If a file was provided, get its handle and use it as the standard output and error for the new process
-      HANDLE log_file_handle = (HANDLE) _get_osfhandle(_fileno(file));
+      auto log_file_handle = (HANDLE) _get_osfhandle(_fileno(file));
 
       // Populate std handles if the caller gave us a log file to use
       startup_info.StartupInfo.dwFlags |= STARTF_USESTDHANDLES;
@@ -764,110 +777,32 @@ namespace platf {
   }
 
   /**
-   * @brief Resolve the given raw command into a proper command string for CreateProcess().
-   * @details This converts URLs and non-executable file paths into a runnable command like ShellExecute().
-   * @param raw_cmd The raw command provided by the user.
-   * @param working_dir The working directory for the new process.
-   * @param token The user token currently being impersonated or `nullptr` if running as ourselves.
-   * @param creation_flags The creation flags for CreateProcess(), which may be modified by this function.
-   * @return A command string suitable for use by CreateProcess().
+   * @brief Escape the arguments following a shell target for the %* placeholder.
+   * @param raw_cmd_parts Split command line including the target.
+   * @param needs_cmd_escaping Whether cmd.exe will parse the arguments.
+   * @return Space-separated arguments for the registered command.
    */
-  std::wstring resolve_command_string(const std::string &raw_cmd, const std::wstring &working_dir, HANDLE token, DWORD &creation_flags) {
-    std::wstring raw_cmd_w = utf_utils::from_utf8(raw_cmd);
-
-    // First, convert the given command into parts so we can get the executable/file/URL without parameters
-    auto raw_cmd_parts = boost::program_options::split_winmain(raw_cmd_w);
-    if (raw_cmd_parts.empty()) {
-      // This is highly unexpected, but we'll just return the raw string and hope for the best.
-      BOOST_LOG(warning) << "Failed to split command string: "sv << raw_cmd;
-      return utf_utils::from_utf8(raw_cmd);
-    }
-
-    auto raw_target = raw_cmd_parts.at(0);
-    std::wstring lookup_string;
-    HRESULT res;
-
-    if (PathIsURLW(raw_target.c_str())) {
-      std::array<WCHAR, 128> scheme;
-
-      DWORD out_len = scheme.size();
-      res = UrlGetPartW(raw_target.c_str(), scheme.data(), &out_len, URL_PART_SCHEME, 0);
-      if (res != S_OK) {
-        BOOST_LOG(warning) << "Failed to extract URL scheme from URL: "sv << raw_target << " ["sv << util::hex(res).to_string_view() << ']';
-        return utf_utils::from_utf8(raw_cmd);
+  static std::wstring escape_shell_arguments(const std::vector<std::wstring> &raw_cmd_parts, bool needs_cmd_escaping) {
+    std::wstring arguments;
+    for (std::size_t i = 1; i < raw_cmd_parts.size(); i++) {
+      // Insert a space before arguments after the first one
+      if (i > 1) {
+        arguments += L' ';
       }
 
-      // If the target is a URL, the class is found using the URL scheme (prior to and not including the ':')
-      lookup_string = scheme.data();
-    } else {
-      // If the target is not a URL, assume it's a regular file path
-      auto extension = PathFindExtensionW(raw_target.c_str());
-      if (extension == nullptr || *extension == 0) {
-        // If the file has no extension, assume it's a command and allow CreateProcess()
-        // to try to find it via PATH
-        return utf_utils::from_utf8(raw_cmd);
-      } else if (boost::iequals(extension, L".exe")) {
-        // If the file has an .exe extension, we will bypass the resolution here and
-        // directly pass the unmodified command string to CreateProcess(). The argument
-        // escaping rules are subtly different between CreateProcess() and ShellExecute(),
-        // and we want to preserve backwards compatibility with older configs.
-        return utf_utils::from_utf8(raw_cmd);
+      // Argument escaping applies only to %*, not the single substitutions like %2
+      auto escaped_argument = escape_argument(raw_cmd_parts.at(i));
+      if (needs_cmd_escaping) {
+        // If we're using the cmd.exe trampoline, we'll need to add additional escaping
+        escaped_argument = escape_argument_for_cmd(escaped_argument);
       }
-
-      // For regular files, the class is found using the file extension (including the dot)
-      lookup_string = extension;
+      arguments += escaped_argument;
     }
+    return arguments;
+  }
 
-    std::array<WCHAR, MAX_PATH> shell_command_string;
-    bool needs_cmd_escaping = false;
-    {
-      // Overriding these predefined keys affects process-wide state, so serialize all calls
-      // to ensure the handle state is consistent while we perform the command query.
-      static std::mutex per_user_key_mutex;
-      auto lg = std::lock_guard(per_user_key_mutex);
-
-      // Override HKEY_CLASSES_ROOT and HKEY_CURRENT_USER to ensure we query the correct class info
-      if (!override_per_user_predefined_keys(token)) {
-        return utf_utils::from_utf8(raw_cmd);
-      }
-
-      // Find the command string for the specified class
-      DWORD out_len = shell_command_string.size();
-      res = AssocQueryStringW(ASSOCF_NOTRUNCATE, ASSOCSTR_COMMAND, lookup_string.c_str(), L"open", shell_command_string.data(), &out_len);
-
-      // In some cases (UWP apps), we might not have a command for this target. If that happens,
-      // we'll have to launch via cmd.exe. This prevents proper job tracking, but that was already
-      // broken for UWP apps anyway due to how they are started by Windows. Even 'start /wait'
-      // doesn't work properly for UWP, so really no termination tracking seems to work at all.
-      //
-      // FIXME: Maybe we can improve this in the future.
-      if (res == HRESULT_FROM_WIN32(ERROR_NO_ASSOCIATION)) {
-        BOOST_LOG(warning) << "Using trampoline to handle target: "sv << raw_cmd;
-        std::wcscpy(shell_command_string.data(), L"cmd.exe /c start \"\" /wait \"%1\" %*");
-        needs_cmd_escaping = true;
-
-        // We must suppress the console window that would otherwise appear when starting cmd.exe.
-        creation_flags &= ~CREATE_NEW_CONSOLE;
-        creation_flags |= CREATE_NO_WINDOW;
-
-        res = S_OK;
-      }
-
-      // Reset per-user keys back to the original value
-      override_per_user_predefined_keys(nullptr);
-    }
-
-    if (res != S_OK) {
-      BOOST_LOG(warning) << "Failed to query command string for raw command: "sv << raw_cmd << " ["sv << util::hex(res).to_string_view() << ']';
-      return utf_utils::from_utf8(raw_cmd);
-    }
-
-    // Finally, construct the real command string that will be passed into CreateProcess().
-    // We support common substitutions (%*, %1, %2, %L, %W, %V, etc), but there are other
-    // uncommon ones that are unsupported here.
-    //
-    // https://web.archive.org/web/20111002101214/http://msdn.microsoft.com/en-us/library/windows/desktop/cc144101(v=vs.85).aspx
-    std::wstring cmd_string {shell_command_string.data()};
+  std::wstring expand_shell_command(std::wstring cmd_string, const std::vector<std::wstring> &raw_cmd_parts, const std::wstring &working_dir, bool needs_cmd_escaping) {
+    const auto &raw_target = raw_cmd_parts.front();
     size_t match_pos = 0;
     while ((match_pos = cmd_string.find_first_of(L'%', match_pos)) != std::wstring::npos) {
       std::wstring match_replacement;
@@ -913,20 +848,7 @@ namespace platf {
 
         // All arguments following the target
         case L'*':
-          for (int i = 1; i < raw_cmd_parts.size(); i++) {
-            // Insert a space before arguments after the first one
-            if (i > 1) {
-              match_replacement += L' ';
-            }
-
-            // Argument escaping applies only to %*, not the single substitutions like %2
-            auto escaped_argument = escape_argument(raw_cmd_parts.at(i));
-            if (needs_cmd_escaping) {
-              // If we're using the cmd.exe trampoline, we'll need to add additional escaping
-              escaped_argument = escape_argument_for_cmd(escaped_argument);
-            }
-            match_replacement += escaped_argument;
-          }
+          match_replacement = escape_shell_arguments(raw_cmd_parts, needs_cmd_escaping);
           break;
 
         // Long file path of target
@@ -940,7 +862,7 @@ namespace platf {
             // PathFindOnPath() is a little gross because it uses the same
             // buffer for input and output, so we need to copy our input
             // into the path array.
-            std::wcsncpy(path.data(), raw_target.c_str(), path.size());
+            std::wcsncpy(path.data(), raw_target.c_str(), path.size());  // NOSONAR(cpp:S5816): The copy is bounded and truncation falls back to the original path.
             if (path[path.size() - 1] != 0) {
               // The path was so long it was truncated by this copy. We'll
               // assume it was an absolute path (likely) and use it unmodified.
@@ -972,29 +894,144 @@ namespace platf {
       // Skip beyond the match replacement itself to prevent recursive replacement
       match_pos += match_replacement.size();
     }
-
-    BOOST_LOG(info) << "Resolved user-provided command '"sv << raw_cmd << "' to '"sv << cmd_string << '\'';
     return cmd_string;
   }
 
   /**
-   * @brief Run a command on the users profile.
-   *
-   * Launches a child process as the user, using the current user's environment and a specific working directory.
-   *
-   * @param elevated Specify whether to elevate the process.
-   * @param interactive Specify whether this will run in a window or hidden.
-   * @param cmd The command to run.
+   * @brief Resolve the given raw command into a proper command string for CreateProcess().
+   * @details This converts URLs and non-executable file paths into a runnable command like ShellExecute().
+   * @param raw_cmd The raw command provided by the user.
    * @param working_dir The working directory for the new process.
-   * @param env The environment variables to use for the new process.
-   * @param file A file object to redirect the child process's output to (may be `nullptr`).
-   * @param ec An error code, set to indicate any errors that occur during the launch process.
-   * @param group A pointer to a `bp::group` object to which the new process should belong (may be `nullptr`).
-   * @return A `bp::child` object representing the new process, or an empty `bp::child` object if the launch fails.
+   * @param token The user token currently being impersonated or `nullptr` if running as ourselves.
+   * @param creation_flags The creation flags for CreateProcess(), which may be modified by this function.
+   * @param redact_command Suppress log messages containing the command, target or resolved arguments.
+   * @return A command string suitable for use by CreateProcess().
    */
-  bp::child run_command(bool elevated, bool interactive, const std::string &cmd, boost::filesystem::path &working_dir, const bp::environment &env, FILE *file, std::error_code &ec, bp::group *group) {
+  std::wstring resolve_command_string(const std::string &raw_cmd, const std::wstring &working_dir, HANDLE token, DWORD &creation_flags, bool redact_command) {
+    std::wstring raw_cmd_w = utf_utils::from_utf8(raw_cmd);
+
+    // First, convert the given command into parts so we can get the executable/file/URL without parameters
+    auto raw_cmd_parts = boost::program_options::split_winmain(raw_cmd_w);
+    if (raw_cmd_parts.empty()) {
+      // This is highly unexpected, but we'll just return the raw string and hope for the best.
+      if (!redact_command) {
+        BOOST_LOG(warning) << "Failed to split command string: "sv << raw_cmd;
+      }
+      return utf_utils::from_utf8(raw_cmd);
+    }
+
+    auto raw_target = raw_cmd_parts.at(0);
+    std::wstring lookup_string;
+    HRESULT res;
+
+    if (PathIsURLW(raw_target.c_str())) {
+      std::array<WCHAR, 128> scheme;
+
+      DWORD out_len = scheme.size();
+      res = UrlGetPartW(raw_target.c_str(), scheme.data(), &out_len, URL_PART_SCHEME, 0);
+      if (res != S_OK) {
+        if (!redact_command) {
+          BOOST_LOG(warning) << "Failed to extract URL scheme from URL: "sv << raw_target << " ["sv << util::hex(res).to_string_view() << ']';
+        }
+        return utf_utils::from_utf8(raw_cmd);
+      }
+
+      // If the target is a URL, the class is found using the URL scheme (prior to and not including the ':')
+      lookup_string = scheme.data();
+    } else {
+      // If the target is not a URL, assume it's a regular file path
+      auto extension = PathFindExtensionW(raw_target.c_str());
+      if (extension == nullptr || *extension == 0) {
+        // If the file has no extension, assume it's a command and allow CreateProcess()
+        // to try to find it via PATH
+        return utf_utils::from_utf8(raw_cmd);
+      } else if (boost::iequals(extension, L".exe")) {
+        // If the file has an .exe extension, we will bypass the resolution here and
+        // directly pass the unmodified command string to CreateProcess(). The argument
+        // escaping rules are subtly different between CreateProcess() and ShellExecute(),
+        // and we want to preserve backwards compatibility with older configs.
+        return utf_utils::from_utf8(raw_cmd);
+      }
+
+      // For regular files, the class is found using the file extension (including the dot)
+      lookup_string = extension;
+    }
+
+    std::array<WCHAR, MAX_PATH> shell_command_string;
+    bool needs_cmd_escaping = false;
+    {
+      // Overriding these predefined keys affects process-wide state, so serialize all calls
+      // to ensure the handle state is consistent while we perform the command query.
+      static std::mutex per_user_key_mutex;
+      auto lg = std::scoped_lock(per_user_key_mutex);
+
+      // Override HKEY_CLASSES_ROOT and HKEY_CURRENT_USER to ensure we query the correct class info
+      if (!override_per_user_predefined_keys(token)) {
+        return utf_utils::from_utf8(raw_cmd);
+      }
+
+      // Find the command string for the specified class
+      DWORD out_len = shell_command_string.size();
+      res = AssocQueryStringW(ASSOCF_NOTRUNCATE, ASSOCSTR_COMMAND, lookup_string.c_str(), L"open", shell_command_string.data(), &out_len);
+
+      // In some cases (UWP apps), we might not have a command for this target. If that happens,
+      // we'll have to launch via cmd.exe. This prevents proper job tracking, but that was already
+      // broken for UWP apps anyway due to how they are started by Windows. Even 'start /wait'
+      // doesn't work properly for UWP, so really no termination tracking seems to work at all.
+      //
+      // FIXME: Maybe we can improve this in the future.
+      if (res == HRESULT_FROM_WIN32(ERROR_NO_ASSOCIATION)) {
+        if (!redact_command) {
+          BOOST_LOG(warning) << "Using trampoline to handle target: "sv << raw_cmd;
+        }
+        std::wcscpy(shell_command_string.data(), L"cmd.exe /c start \"\" /wait \"%1\" %*");  // NOSONAR(cpp:S5801): The fixed command literal and its terminator fit in the MAX_PATH buffer.
+        needs_cmd_escaping = true;
+
+        // We must suppress the console window that would otherwise appear when starting cmd.exe.
+        creation_flags &= ~CREATE_NEW_CONSOLE;
+        creation_flags |= CREATE_NO_WINDOW;
+
+        res = S_OK;
+      }
+
+      // Reset per-user keys back to the original value
+      override_per_user_predefined_keys(nullptr);
+    }
+
+    if (res != S_OK) {
+      if (!redact_command) {
+        BOOST_LOG(warning) << "Failed to query command string for raw command: "sv << raw_cmd << " ["sv << util::hex(res).to_string_view() << ']';
+      }
+      return utf_utils::from_utf8(raw_cmd);
+    }
+
+    const auto cmd_string = expand_shell_command(shell_command_string.data(), raw_cmd_parts, working_dir, needs_cmd_escaping);
+
+    if (!redact_command) {
+      BOOST_LOG(info) << "Resolved user-provided command '"sv << raw_cmd << "' to '"sv << cmd_string << '\'';
+    }
+    return cmd_string;
+  }
+
+  namespace {
+    /**
+     * @brief Serialize environment snapshots with temporary changes to the process search path.
+     * @return A guard held until the snapshot is complete or PATH has been restored.
+     */
+    std::scoped_lock<std::mutex> lock_launch_path() {
+      static std::mutex launch_path_mutex;
+      return std::scoped_lock {launch_path_mutex};
+    }
+  }  // namespace
+
+  bp::environment command_environment() {
+    const auto lock = lock_launch_path();
+    return boost::this_process::environment();
+  }
+
+  bp::child run_command(const std::string &cmd, const boost::filesystem::path &working_dir, const bp::environment &env, FILE *file, std::error_code &ec, const launch_options_t &options) {
     std::wstring start_dir = utf_utils::from_utf8(working_dir.string());
-    HANDLE job = group ? group->native_handle() : nullptr;
+    HANDLE job = options.group ? options.group->native_handle() : nullptr;
     STARTUPINFOEXW startup_info = create_startup_info(file, job ? &job : nullptr, ec);
     PROCESS_INFORMATION process_info;
 
@@ -1013,16 +1050,22 @@ namespace platf {
       free_proc_thread_attr_list(list);
     });
 
-    DWORD creation_flags = EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_BREAKAWAY_FROM_JOB;
+    DWORD creation_flags = EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT;
+    if (!options.inherit_job) {
+      creation_flags |= CREATE_BREAKAWAY_FROM_JOB;
+    }
 
     // Create a new console for interactive processes and use no console for non-interactive processes
-    creation_flags |= interactive ? CREATE_NEW_CONSOLE : CREATE_NO_WINDOW;
+    creation_flags |= options.interactive ? CREATE_NEW_CONSOLE : CREATE_NO_WINDOW;
+
+    // Keep the lock until restore_path has put back the original process search path.
+    const auto path_lock = lock_launch_path();
 
     // Find the PATH variable in our environment block using a case-insensitive search
     auto sunshine_wenv = boost::this_process::wenvironment();
     std::wstring path_var_name {L"PATH"};
     std::wstring old_path_val;
-    auto itr = std::find_if(sunshine_wenv.cbegin(), sunshine_wenv.cend(), [&](const auto &e) {
+    auto itr = boost::range::find_if(std::as_const(sunshine_wenv), [&path_var_name](const auto &e) {
       return boost::iequals(e.get_name(), path_var_name);
     });
     if (itr != sunshine_wenv.cend()) {
@@ -1036,7 +1079,7 @@ namespace platf {
     sunshine_wenv[path_var_name].assign(start_dir + L";" + old_path_val);
 
     // Restore the old PATH value for our process when we're done here
-    auto restore_path = util::fail_guard([&]() {
+    auto restore_path = util::fail_guard([&old_path_val, &sunshine_wenv, &path_var_name]() {
       if (old_path_val.empty()) {
         sunshine_wenv[path_var_name].clear();
       } else {
@@ -1047,7 +1090,7 @@ namespace platf {
     BOOL ret;
     if (is_running_as_system()) {
       // Duplicate the current user's token
-      HANDLE user_token = retrieve_users_token(elevated);
+      HANDLE user_token = retrieve_users_token(options.elevated);
       if (!user_token) {
         // Fail the launch rather than risking launching with Sunshine's permissions unmodified.
         ec = std::make_error_code(std::errc::permission_denied);
@@ -1068,7 +1111,7 @@ namespace platf {
       // Open the process as the current user account, elevation is handled in the token itself.
       ec = impersonate_current_user(user_token, [&]() {
         std::wstring env_block = create_environment_block(cloned_env);
-        std::wstring wcmd = resolve_command_string(cmd, start_dir, user_token, creation_flags);
+        std::wstring wcmd = resolve_command_string(cmd, start_dir, user_token, creation_flags, options.redact_command);
         ret = CreateProcessAsUserW(user_token, nullptr, (LPWSTR) wcmd.c_str(), nullptr, nullptr, !!(startup_info.StartupInfo.dwFlags & STARTF_USESTDHANDLES), creation_flags, env_block.data(), start_dir.empty() ? nullptr : start_dir.c_str(), (LPSTARTUPINFOW) &startup_info, &process_info);
       });
     }
@@ -1092,50 +1135,68 @@ namespace platf {
       }
 
       std::wstring env_block = create_environment_block(cloned_env);
-      std::wstring wcmd = resolve_command_string(cmd, start_dir, nullptr, creation_flags);
+      std::wstring wcmd = resolve_command_string(cmd, start_dir, nullptr, creation_flags, options.redact_command);
       ret = CreateProcessW(nullptr, (LPWSTR) wcmd.c_str(), nullptr, nullptr, !!(startup_info.StartupInfo.dwFlags & STARTF_USESTDHANDLES), creation_flags, env_block.data(), start_dir.empty() ? nullptr : start_dir.c_str(), (LPSTARTUPINFOW) &startup_info, &process_info);
     }
 
     // Use the results of the launch to create a bp::child object
-    return create_boost_child_from_results(ret, cmd, ec, process_info);
+    const auto display_command = options.redact_command ? "[redacted]"sv : std::string_view {cmd};
+    return create_boost_child_from_results(ret, display_command, ec, process_info);
+  }
+
+  std::wstring make_url_launch_command(const std::wstring &command_processor, const std::wstring &url) {
+    return std::format(LR"({} /d /v:off /c start "" {})", escape_argument(command_processor), escape_argument_for_cmd(escape_argument(url)));
   }
 
   /**
-   * @brief Open a url in the default web browser.
-   * @param url The url to open.
+   * @brief Open a URL through the Windows shell in the user's session.
+   * @details The command processor's start command preserves shell activation for packaged browsers.
    */
   void open_url(const std::string &url) {
-    boost::process::v1::environment _env = boost::this_process::environment();
+    std::array<wchar_t, MAX_PATH> system_directory;
+    const auto length = GetSystemDirectoryW(system_directory.data(), system_directory.size());
+    if (!length || length >= system_directory.size()) {
+      BOOST_LOG(warning) << "Couldn't locate Windows command processor to open url ["sv << url << ']';
+      return;
+    }
+    // Use the system command processor and disable AutoRun and delayed environment expansion.
+    // start performs shell activation in the user's process context, including MSIX activation.
+    const auto command = utf_utils::to_utf8(make_url_launch_command(std::wstring {system_directory.data(), length} + L"\\cmd.exe", utf_utils::from_utf8(url)));
+    const auto env = command_environment();
     auto working_dir = boost::filesystem::path();
     std::error_code ec;
 
-    auto child = run_command(false, false, url, working_dir, _env, nullptr, ec, nullptr);
+    auto child = run_command(command, working_dir, env, nullptr, ec);
     if (ec) {
       BOOST_LOG(warning) << "Couldn't open url ["sv << url << "]: System: "sv << ec.message();
     } else {
-      BOOST_LOG(info) << "Opened url ["sv << url << "]"sv;
+      BOOST_LOG(info) << "Opening url ["sv << url << "]"sv;
       child.detach();
     }
   }
 
+  /**
+   * @brief Set the calling thread's Windows scheduling priority.
+   */
   void adjust_thread_priority(thread_priority_e priority) {
     int win32_priority;
 
     switch (priority) {
-      case thread_priority_e::low:
+      using enum thread_priority_e;
+      case low:
         win32_priority = THREAD_PRIORITY_BELOW_NORMAL;
         break;
-      case thread_priority_e::normal:
+      case normal:
         win32_priority = THREAD_PRIORITY_NORMAL;
         break;
-      case thread_priority_e::high:
+      case high:
         win32_priority = THREAD_PRIORITY_ABOVE_NORMAL;
         break;
-      case thread_priority_e::critical:
+      case critical:
         win32_priority = THREAD_PRIORITY_HIGHEST;
         break;
       default:
-        BOOST_LOG(error) << "Unknown thread priority: "sv << (int) priority;
+        BOOST_LOG(error) << "Unknown thread priority: "sv << std::to_underlying(priority);
         return;
     }
 
@@ -1224,8 +1285,8 @@ namespace platf {
               // https://docs.microsoft.com/en-us/windows-hardware/drivers/network/oid-wdi-set-connection-quality
               // https://docs.microsoft.com/en-us/previous-versions/windows/hardware/wireless/native-802-11-media-streaming
               BOOL value = TRUE;
-              auto error = fn_WlanSetInterface(wlan_handle, &wlan_interface_list->InterfaceInfo[i].InterfaceGuid, wlan_intf_opcode_media_streaming_mode, sizeof(value), &value, nullptr);
-              if (error == ERROR_SUCCESS) {
+              auto wlan_status = fn_WlanSetInterface(wlan_handle, &wlan_interface_list->InterfaceInfo[i].InterfaceGuid, wlan_intf_opcode_media_streaming_mode, sizeof(value), &value, nullptr);
+              if (wlan_status == ERROR_SUCCESS) {
                 BOOST_LOG(info) << "WLAN interface "sv << i << " is now in low latency mode"sv;
               }
             }
@@ -1307,15 +1368,15 @@ namespace platf {
     STARTUPINFOEXW startup_info {};
     startup_info.StartupInfo.cb = sizeof(startup_info);
 
-    WCHAR executable[MAX_PATH];
-    if (GetModuleFileNameW(nullptr, executable, ARRAYSIZE(executable)) == 0) {
+    std::array<WCHAR, MAX_PATH> executable;
+    if (GetModuleFileNameW(nullptr, executable.data(), executable.size()) == 0) {
       auto winerr = GetLastError();
       BOOST_LOG(fatal) << "Failed to get Sunshine path: "sv << winerr;
       return;
     }
 
     PROCESS_INFORMATION process_info;
-    if (!CreateProcessW(executable, GetCommandLineW(), nullptr, nullptr, false, CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT, nullptr, nullptr, (LPSTARTUPINFOW) &startup_info, &process_info)) {
+    if (!CreateProcessW(executable.data(), GetCommandLineW(), nullptr, nullptr, false, CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT, nullptr, nullptr, (LPSTARTUPINFOW) &startup_info, &process_info)) {
       auto winerr = GetLastError();
       BOOST_LOG(fatal) << "Unable to restart Sunshine: "sv << winerr;
       return;
@@ -1362,8 +1423,8 @@ namespace platf {
         BOOST_LOG(debug) << "Sent WM_CLOSE to PID: "sv << wnd_process_id;
         enum_ctx->requested_exit = true;
       } else {
-        auto error = GetLastError();
-        BOOST_LOG(warning) << "Failed to send WM_CLOSE to PID ["sv << wnd_process_id << "]: " << error;
+        auto close_error = GetLastError();
+        BOOST_LOG(warning) << "Failed to send WM_CLOSE to PID ["sv << wnd_process_id << "]: " << close_error;
       }
     }
 
@@ -1449,9 +1510,50 @@ namespace platf {
     return saddr_v6;
   }
 
+  /**
+   * @brief Write the source IP address into the first ancillary control message.
+   *
+   * @param msg Socket message with control storage sized for packet information.
+   * @param source_address Local IP address to use for outgoing packets.
+   * @return Bytes occupied by the packet-information control message.
+   */
+  static ULONG populate_source_pktinfo(WSAMSG &msg, const boost::asio::ip::address &source_address) {
+    ULONG cmbuflen = 0;
+    auto cm = WSA_CMSG_FIRSTHDR(&msg);
+    if (source_address.is_v6()) {
+      IN6_PKTINFO pktInfo;
+
+      SOCKADDR_IN6 saddr_v6 = to_sockaddr(source_address.to_v6(), 0);
+      pktInfo.ipi6_addr = saddr_v6.sin6_addr;
+      pktInfo.ipi6_ifindex = 0;
+
+      cmbuflen += WSA_CMSG_SPACE(sizeof(pktInfo));
+
+      cm->cmsg_level = IPPROTO_IPV6;
+      cm->cmsg_type = IPV6_PKTINFO;
+      cm->cmsg_len = WSA_CMSG_LEN(sizeof(pktInfo));
+      memcpy(WSA_CMSG_DATA(cm), &pktInfo, sizeof(pktInfo));
+    } else {
+      IN_PKTINFO pktInfo;
+
+      SOCKADDR_IN saddr_v4 = to_sockaddr(source_address.to_v4(), 0);
+      pktInfo.ipi_addr = saddr_v4.sin_addr;
+      pktInfo.ipi_ifindex = 0;
+
+      cmbuflen += WSA_CMSG_SPACE(sizeof(pktInfo));
+
+      cm->cmsg_level = IPPROTO_IP;
+      cm->cmsg_type = IP_PKTINFO;
+      cm->cmsg_len = WSA_CMSG_LEN(sizeof(pktInfo));
+      memcpy(WSA_CMSG_DATA(cm), &pktInfo, sizeof(pktInfo));
+    }
+
+    return cmbuflen;
+  }
+
   // Use UDP segmentation offload if it is supported by the OS. If the NIC is capable, this will use
   // hardware acceleration to reduce CPU usage. Support for USO was introduced in Windows 10 20H1.
-  bool send_batch(batched_send_info_t &send_info) {
+  bool send_batch(const batched_send_info_t &send_info) {
     WSAMSG msg;
 
     // Convert the target address into a SOCKADDR
@@ -1502,45 +1604,16 @@ namespace platf {
     msg.dwFlags = 0;
 
     // At most, one DWORD option and one PKTINFO option
-    char cmbuf[WSA_CMSG_SPACE(sizeof(DWORD)) + std::max(WSA_CMSG_SPACE(sizeof(IN6_PKTINFO)), WSA_CMSG_SPACE(sizeof(IN_PKTINFO)))] = {};
-    ULONG cmbuflen = 0;
+    std::array<char, WSA_CMSG_SPACE(sizeof(DWORD)) + std::max(WSA_CMSG_SPACE(sizeof(IN6_PKTINFO)), WSA_CMSG_SPACE(sizeof(IN_PKTINFO)))> cmbuf = {};
+    msg.Control.buf = cmbuf.data();
+    msg.Control.len = cmbuf.size();
 
-    msg.Control.buf = cmbuf;
-    msg.Control.len = sizeof(cmbuf);
-
-    auto cm = WSA_CMSG_FIRSTHDR(&msg);
-    if (send_info.source_address.is_v6()) {
-      IN6_PKTINFO pktInfo;
-
-      SOCKADDR_IN6 saddr_v6 = to_sockaddr(send_info.source_address.to_v6(), 0);
-      pktInfo.ipi6_addr = saddr_v6.sin6_addr;
-      pktInfo.ipi6_ifindex = 0;
-
-      cmbuflen += WSA_CMSG_SPACE(sizeof(pktInfo));
-
-      cm->cmsg_level = IPPROTO_IPV6;
-      cm->cmsg_type = IPV6_PKTINFO;
-      cm->cmsg_len = WSA_CMSG_LEN(sizeof(pktInfo));
-      memcpy(WSA_CMSG_DATA(cm), &pktInfo, sizeof(pktInfo));
-    } else {
-      IN_PKTINFO pktInfo;
-
-      SOCKADDR_IN saddr_v4 = to_sockaddr(send_info.source_address.to_v4(), 0);
-      pktInfo.ipi_addr = saddr_v4.sin_addr;
-      pktInfo.ipi_ifindex = 0;
-
-      cmbuflen += WSA_CMSG_SPACE(sizeof(pktInfo));
-
-      cm->cmsg_level = IPPROTO_IP;
-      cm->cmsg_type = IP_PKTINFO;
-      cm->cmsg_len = WSA_CMSG_LEN(sizeof(pktInfo));
-      memcpy(WSA_CMSG_DATA(cm), &pktInfo, sizeof(pktInfo));
-    }
+    auto cmbuflen = populate_source_pktinfo(msg, send_info.source_address);
 
     if (send_info.block_count > 1) {
       cmbuflen += WSA_CMSG_SPACE(sizeof(DWORD));
 
-      cm = WSA_CMSG_NXTHDR(&msg, cm);
+      auto cm = WSA_CMSG_NXTHDR(&msg, WSA_CMSG_FIRSTHDR(&msg));
       cm->cmsg_level = IPPROTO_UDP;
       cm->cmsg_type = UDP_SEND_MSG_SIZE;
       cm->cmsg_len = WSA_CMSG_LEN(sizeof(DWORD));
@@ -1572,7 +1645,7 @@ namespace platf {
       msg.namelen = sizeof(taddr_v4);
     }
 
-    WSABUF bufs[2];
+    std::array<WSABUF, 2> bufs;
     DWORD bufcount = 0;
     if (send_info.header) {
       bufs[bufcount].buf = (char *) send_info.header;
@@ -1583,44 +1656,15 @@ namespace platf {
     bufs[bufcount].len = send_info.payload_size;
     bufcount++;
 
-    msg.lpBuffers = bufs;
+    msg.lpBuffers = bufs.data();
     msg.dwBufferCount = bufcount;
     msg.dwFlags = 0;
 
-    char cmbuf[std::max(WSA_CMSG_SPACE(sizeof(IN6_PKTINFO)), WSA_CMSG_SPACE(sizeof(IN_PKTINFO)))] = {};
-    ULONG cmbuflen = 0;
+    std::array<char, std::max(WSA_CMSG_SPACE(sizeof(IN6_PKTINFO)), WSA_CMSG_SPACE(sizeof(IN_PKTINFO)))> cmbuf = {};
+    msg.Control.buf = cmbuf.data();
+    msg.Control.len = cmbuf.size();
 
-    msg.Control.buf = cmbuf;
-    msg.Control.len = sizeof(cmbuf);
-
-    auto cm = WSA_CMSG_FIRSTHDR(&msg);
-    if (send_info.source_address.is_v6()) {
-      IN6_PKTINFO pktInfo;
-
-      SOCKADDR_IN6 saddr_v6 = to_sockaddr(send_info.source_address.to_v6(), 0);
-      pktInfo.ipi6_addr = saddr_v6.sin6_addr;
-      pktInfo.ipi6_ifindex = 0;
-
-      cmbuflen += WSA_CMSG_SPACE(sizeof(pktInfo));
-
-      cm->cmsg_level = IPPROTO_IPV6;
-      cm->cmsg_type = IPV6_PKTINFO;
-      cm->cmsg_len = WSA_CMSG_LEN(sizeof(pktInfo));
-      memcpy(WSA_CMSG_DATA(cm), &pktInfo, sizeof(pktInfo));
-    } else {
-      IN_PKTINFO pktInfo;
-
-      SOCKADDR_IN saddr_v4 = to_sockaddr(send_info.source_address.to_v4(), 0);
-      pktInfo.ipi_addr = saddr_v4.sin_addr;
-      pktInfo.ipi_ifindex = 0;
-
-      cmbuflen += WSA_CMSG_SPACE(sizeof(pktInfo));
-
-      cm->cmsg_level = IPPROTO_IP;
-      cm->cmsg_type = IP_PKTINFO;
-      cm->cmsg_len = WSA_CMSG_LEN(sizeof(pktInfo));
-      memcpy(WSA_CMSG_DATA(cm), &pktInfo, sizeof(pktInfo));
-    }
+    auto cmbuflen = populate_source_pktinfo(msg, send_info.source_address);
 
     msg.Control.len = cmbuflen;
 
@@ -1640,11 +1684,11 @@ namespace platf {
   class qos_t: public deinit_t {
   public:
     /**
-     * @brief Store a Windows QoS flow ID for cleanup on destruction.
+     * @brief Explicitly store a Windows QoS flow ID for cleanup on destruction.
      *
      * @param flow_id Flow ID.
      */
-    qos_t(QOS_FLOWID flow_id):
+    explicit qos_t(QOS_FLOWID flow_id):
         flow_id(flow_id) {
     }
 
@@ -1757,7 +1801,7 @@ namespace platf {
         traffic_type = QOSTrafficTypeAudioVideo;
         break;
       default:
-        BOOST_LOG(error) << "Unknown traffic type: "sv << (int) data_type;
+        BOOST_LOG(error) << "Unknown traffic type: "sv << std::to_underlying(data_type);
         return nullptr;
     }
 
@@ -1775,8 +1819,7 @@ namespace platf {
    * @brief Read the current Windows high-resolution performance counter.
    */
   int64_t qpc_counter() {
-    LARGE_INTEGER performance_counter;
-    if (QueryPerformanceCounter(&performance_counter)) {
+    if (LARGE_INTEGER performance_counter; QueryPerformanceCounter(&performance_counter)) {
       return performance_counter.QuadPart;
     }
     return 0;
@@ -1792,20 +1835,19 @@ namespace platf {
       QueryPerformanceFrequency(&frequency);
       return frequency.QuadPart;
     };
-    static const double frequency = get_frequency();
-    if (frequency) {
+    if (static const double frequency = get_frequency(); frequency) {
       return std::chrono::nanoseconds((int64_t) ((performance_counter1 - performance_counter2) * frequency / std::nano::den));
     }
     return {};
   }
 
   std::string get_host_name() {
-    WCHAR hostname[256];
-    if (GetHostNameW(hostname, ARRAYSIZE(hostname)) == SOCKET_ERROR) {
+    std::array<WCHAR, 256> hostname;
+    if (GetHostNameW(hostname.data(), hostname.size()) == SOCKET_ERROR) {
       BOOST_LOG(error) << "GetHostNameW() failed: "sv << WSAGetLastError();
       return "Sunshine"s;
     }
-    return utf_utils::to_utf8(hostname);
+    return utf_utils::to_utf8(hostname.data());
   }
 
   /**
@@ -1850,7 +1892,12 @@ namespace platf {
       WaitForSingleObject(timer, INFINITE);
     }
 
-    operator bool() override {
+    /**
+     * @brief Explicitly check whether the timer backend is initialized.
+     *
+     * @return True when the platform timer is available.
+     */
+    explicit operator bool() override {
       return timer != nullptr;
     }
 

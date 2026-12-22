@@ -1,0 +1,348 @@
+/**
+ * @file src/platform/windows/display_pair_ccd.h
+ * @brief Plan complete Windows display layouts from registered monitor interface paths.
+ */
+#pragma once
+
+// standard includes
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+// platform includes
+#include <windows.h>
+
+// local includes
+#include "src/display_pair_policy.h"
+
+namespace display_pair {
+  /// @brief Interface paths distinguish even two EDID-identical dongles connected on different ports.
+  using id_t = std::array<wchar_t, 128>;
+
+  /// @brief Original source location and exact output timing, without boot-specific adapter IDs.
+  struct panel_t {
+    id_t id {};  ///< Physical target identity.
+    UINT32 source_id {};  ///< Preferred source, subject to current route availability.
+    DISPLAYCONFIG_SOURCE_MODE source {};  ///< Original desktop position and geometry.
+    DISPLAYCONFIG_TARGET_MODE target {};  ///< Original signal timing.
+    DISPLAYCONFIG_SCALING scaling {};  ///< Original scaling.
+  };
+
+  /// @brief Private, local versioned registration. No device path is exposed in serverinfo.
+  struct profile_t {
+    std::uint32_t version {1};  ///< Format version.
+    std::array<panel_t, 2> panels {};  ///< Primary first, then secondary.
+    std::array<id_t, 2> dongles {};  ///< Explicitly approved pair.
+    std::uint32_t flags {};  ///< Standby and power history across restarts.
+
+    /// @brief Require either a complete physical snapshot or a complete four-device enrollment.
+    bool valid() const {
+      if (version != 1 || flags > 7 || panels[0].source_id == panels[1].source_id ||
+          panels[0].source.position.x != 0 || panels[0].source.position.y != 0 ||
+          (!panels[1].source.position.x && !panels[1].source.position.y)) {
+        return false;
+      }
+      for (const auto &p : panels) {
+        if (!p.source.width || !p.source.height || p.source.width > 32768 || p.source.height > 32768) {
+          return false;
+        }
+      }
+      const std::array ids {panels[0].id, panels[1].id, dongles[0], dongles[1]};
+      if (bool(ids[2][0]) != bool(ids[3][0])) {
+        return false;
+      }
+      const auto count = ids[2][0] ? 4u : 2u;
+      for (unsigned i = 0; i < count; ++i) {
+        if (!ids[i][0] || ids[i].back()) {
+          return false;
+        }
+        for (unsigned j = 0; j < i; ++j) {
+          if (ids[i] == ids[j]) {
+            return false;
+          }
+        }
+      }
+      return true;
+    }
+  };
+
+  /// @brief A CCD mode array with paths indexing it.
+  struct layout_t {
+    std::vector<DISPLAYCONFIG_PATH_INFO> paths;  ///< Active paths or possible routes.
+    std::vector<DISPLAYCONFIG_MODE_INFO> modes;  ///< Source and target modes.
+  };
+
+  /// @brief Compare adapter IDs only within the same scan or transaction.
+  inline bool same_adapter(LUID a, LUID b) {
+    return a.LowPart == b.LowPart && a.HighPart == b.HighPart;
+  }
+
+  /// @brief All available source routes to one output.
+  struct output_t {
+    id_t id {};  ///< Current device interface.
+    std::wstring name;  ///< Friendly label for local confirmation.
+    std::vector<DISPLAYCONFIG_PATH_INFO> routes;  ///< Possible source assignments.
+
+    /// @brief Current adapter, valid after successful enumeration.
+    LUID adapter() const {
+      return routes.front().targetInfo.adapterId;
+    }
+
+    /// @brief Find the unique active route, if one exists.
+    const DISPLAYCONFIG_PATH_INFO *active() const {
+      for (const auto &route : routes) {
+        if (route.flags & DISPLAYCONFIG_PATH_ACTIVE) {
+          return &route;
+        }
+      }
+      return nullptr;
+    }
+  };
+
+  /// @brief Coherent CCD snapshot. A failed query never becomes an empty snapshot.
+  struct inventory_t {
+    std::vector<output_t> outputs;  ///< One entry per connected output.
+    layout_t raw;  ///< Original data for recovery.
+
+    /// @brief Resolve a registered target against this scan only.
+    const output_t *find(const id_t &id) const {
+      for (const auto &o : outputs) {
+        if (o.id == id) {
+          return &o;
+        }
+      }
+      return nullptr;
+    }
+
+    /// @brief Require the same adapter for all enrolled displays and reject unexpected devices.
+    bool known(const profile_t &p) const {
+      for (const auto &o : outputs) {
+        if (o.routes.empty() || !same_adapter(o.routes.front().targetInfo.adapterId, outputs.front().routes.front().targetInfo.adapterId) ||
+            (o.id != p.panels[0].id && o.id != p.panels[1].id && o.id != p.dongles[0] && o.id != p.dongles[1])) {
+          return false;
+        }
+      }
+      return !outputs.empty();
+    }
+
+    /// @brief Accept exactly two independent sources. A clone cannot provide a dual desktop.
+    choice_e current(const profile_t &p) const {
+      if (std::count_if(outputs.begin(), outputs.end(), [](const auto &o) {
+            return o.active() != nullptr;
+          }) != 2) {
+        return choice_e::hold;
+      }
+      const auto matches = [this](const auto &a, const auto &b) {
+        const auto *x = find(a);
+        const auto *y = find(b);
+        return x && y && x->active() && y->active() &&
+               x->active()->sourceInfo.id != y->active()->sourceInfo.id;
+      };
+      if (matches(p.panels[0].id, p.panels[1].id)) {
+        return choice_e::physical;
+      }
+      if (matches(p.dongles[0], p.dongles[1])) {
+        return choice_e::dummy;
+      }
+      return choice_e::hold;
+    }
+
+    /// @brief Reject unplug, target ID reassignment or active-source changes during validation.
+    bool still_matches(const inventory_t &other) const {
+      if (outputs.size() != other.outputs.size()) {
+        return false;
+      }
+      for (const auto &o : outputs) {
+        const auto *n = other.find(o.id);
+        if (!n || n->routes.empty() || o.routes.empty()) {
+          return false;
+        }
+        const auto &a = o.routes.front().targetInfo;
+        const auto &b = n->routes.front().targetInfo;
+        if (!same_adapter(a.adapterId, b.adapterId) || a.id != b.id ||
+            bool(o.active()) != bool(n->active()) || (o.active() && o.active()->sourceInfo.id != n->active()->sourceInfo.id)) {
+          return false;
+        }
+      }
+      return true;
+    }
+
+    /// @brief Capture two physical extended outputs before attaching either dongle.
+    profile_t snapshot() const {
+      profile_t p {};
+      if (outputs.size() != 2) {
+        throw std::runtime_error("Connect only the two physical monitors in extended mode.");
+      }
+      for (unsigned i = 0; i < 2; ++i) {
+        const auto *r = outputs[i].active();
+        if (!r || r->targetInfo.rotation != DISPLAYCONFIG_ROTATION_IDENTITY) {
+          throw std::runtime_error("Both physical monitors must be active and unrotated.");
+        }
+        const auto &s = raw.modes.at(r->sourceInfo.modeInfoIdx);
+        const auto &t = raw.modes.at(r->targetInfo.modeInfoIdx);
+        if (s.infoType != DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE || t.infoType != DISPLAYCONFIG_MODE_INFO_TYPE_TARGET ||
+            s.id != r->sourceInfo.id || t.id != r->targetInfo.id) {
+          throw std::runtime_error("Invalid display modes.");
+        }
+        p.panels[i] = {outputs[i].id, s.id, s.sourceMode, t.targetMode, r->targetInfo.scaling};
+      }
+      if (p.panels[1].source.position.x == 0 && p.panels[1].source.position.y == 0) {
+        std::swap(p.panels[0], p.panels[1]);
+      }
+      if (!p.valid() || !known(p)) {
+        throw std::runtime_error("Use two extended displays on the same GPU.");
+      }
+      return p;
+    }
+
+    /// @brief Select exactly two additional outputs, without treating an unknown device as a dongle later.
+    bool enroll(profile_t &p) const {
+      if (outputs.size() != 4 || !find(p.panels[0].id) || !find(p.panels[1].id)) {
+        return false;
+      }
+      auto next = p;
+      unsigned i = 0;
+      for (const auto &o : outputs) {
+        if (o.id != p.panels[0].id && o.id != p.panels[1].id) {
+          if (i >= 2) {
+            return false;
+          }
+          next.dongles[i++] = o.id;
+        }
+      }
+      if (i != 2 || !next.valid() || !known(next)) {
+        return false;
+      }
+      std::sort(next.dongles.begin(), next.dongles.end());
+      p = next;
+      return true;
+    }
+  };
+
+  /// @brief Find a Windows-validated, same-GPU extended layout. Never submit a one-output fallback.
+  template<class Validate>
+  std::optional<layout_t> plan(const inventory_t &map, const profile_t &p, choice_e pair, Validate validate) {
+    if (pair == choice_e::hold || !map.known(p)) {
+      return std::nullopt;
+    }
+    const bool real = pair == choice_e::physical;
+    const auto *left = map.find(real ? p.panels[0].id : p.dongles[0]);
+    const auto *right = map.find(real ? p.panels[1].id : p.dongles[1]);
+    if (!left || !right) {
+      return std::nullopt;
+    }
+    // Exact physical signal first, then OS-selected timing for the saved desktop geometry.
+    for (int width : {-1, 0, 1920, 1280}) {
+      if ((real && width > 0) || (!real && width < 0)) {
+        continue;
+      }
+      for (int cost = 0; cost <= 2; ++cost) {
+        for (const auto &a : left->routes) {
+          for (const auto &b : right->routes) {
+            if (a.sourceInfo.id == b.sourceInfo.id || !a.targetInfo.targetAvailable || !b.targetInfo.targetAvailable ||
+                (a.sourceInfo.id != p.panels[0].source_id) + (b.sourceInfo.id != p.panels[1].source_id) != cost) {
+              continue;
+            }
+            layout_t candidate {{a, b}, std::vector<DISPLAYCONFIG_MODE_INFO>(width < 0 ? 4 : 2)};
+            for (unsigned i = 0; i < 2; ++i) {
+              auto &r = candidate.paths[i];
+              const auto &panel = p.panels[i];
+              r.flags = DISPLAYCONFIG_PATH_ACTIVE;
+              r.sourceInfo.statusFlags = r.targetInfo.statusFlags = 0;
+              r.sourceInfo.modeInfoIdx = i;
+              r.targetInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+              r.targetInfo.rotation = DISPLAYCONFIG_ROTATION_IDENTITY;
+              r.targetInfo.scaling = DISPLAYCONFIG_SCALING_PREFERRED;
+              r.targetInfo.refreshRate = {};
+              r.targetInfo.scanLineOrdering = DISPLAYCONFIG_SCANLINE_ORDERING_UNSPECIFIED;
+              auto &s = candidate.modes[i];
+              s.infoType = DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE;
+              s.id = r.sourceInfo.id;
+              s.adapterId = r.sourceInfo.adapterId;
+              s.sourceMode = panel.source;
+              if (width > 0) {
+                s.sourceMode.width = width;
+                s.sourceMode.height = width * 9 / 16;
+                s.sourceMode.position = {i == 0 ? 0L : (panel.source.position.x < 0 ? -width : width), 0};
+              } else if (width < 0) {
+                auto &t = candidate.modes[i + 2];
+                t.infoType = DISPLAYCONFIG_MODE_INFO_TYPE_TARGET;
+                t.id = r.targetInfo.id;
+                t.adapterId = r.targetInfo.adapterId;
+                t.targetMode = panel.target;
+                r.targetInfo.modeInfoIdx = i + 2;
+                r.targetInfo.scaling = panel.scaling;
+              }
+            }
+            if (validate(candidate)) {
+              return candidate;
+            }
+          }
+        }
+      }
+    }
+    return std::nullopt;
+  }
+
+  /// @brief Activate only a validated complete pair. Roll back an unexpected post-apply topology.
+  template<class Desktop>
+  bool transition(Desktop &desktop, const inventory_t &all, const profile_t &p, choice_e pair, bool restore) {
+    if (pair == choice_e::hold || !all.known(p)) {
+      return false;
+    }
+    if (!restore && all.current(p) == pair) {
+      return true;
+    }
+    const auto previous = desktop.read(false);
+    if (previous.outputs.empty() || previous.outputs.size() != static_cast<std::size_t>(std::count_if(all.outputs.begin(), all.outputs.end(), [](const auto &o) {
+                                      return o.active() != nullptr;
+                                    }))) {
+      return false;
+    }
+    for (const auto &o : previous.outputs) {
+      const auto *active = all.find(o.id);
+      if (!active || !active->active() || !o.active() || active->active()->sourceInfo.id != o.active()->sourceInfo.id ||
+          active->active()->targetInfo.id != o.active()->targetInfo.id || !same_adapter(active->adapter(), o.adapter())) {
+        return false;
+      }
+    }
+    auto target = plan(all, p, pair, [&](auto &layout) {
+      return desktop.submit(layout, true);
+    });
+    if (!target || !all.still_matches(desktop.read(true))) {
+      return false;
+    }
+    if (!desktop.submit(*target, false)) {
+      return false;
+    }
+    try {
+      if (desktop.read(false).current(p) == pair) {
+        return true;
+      }
+    } catch (const std::exception &) {
+      // A hotplug between apply and verify can temporarily invalidate active paths.
+    }
+    const auto now = desktop.read(true);
+    if (!now.known(p)) {
+      return false;
+    }
+    for (const auto &o : previous.outputs) {
+      const auto *n = now.find(o.id);
+      if (!n || !same_adapter(n->adapter(), o.adapter()) ||
+          std::none_of(n->routes.begin(), n->routes.end(), [&](const auto &r) {
+            return r.targetInfo.id == o.active()->targetInfo.id && r.sourceInfo.id == o.active()->sourceInfo.id;
+          })) {
+        return false;
+      }
+    }
+    auto recovery = previous.raw;
+    if (!recovery.paths.empty() && desktop.submit(recovery, true)) {
+      desktop.submit(recovery, false);
+    }
+    return false;
+  }
+}  // namespace display_pair

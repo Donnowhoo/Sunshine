@@ -8,6 +8,7 @@
 #include <chrono>
 #include <fcntl.h>
 #include <filesystem>
+#include <functional>
 #include <thread>
 #include <unistd.h>
 #include <vector>
@@ -41,12 +42,28 @@ extern window_system_e window_system;  ///< Window system.
 
 namespace dyn {
   /**
+   * @brief Opaque shared-library handle returned by the dynamic loader.
+   */
+  struct library_t;
+
+  /**
    * @brief Generic GLX procedure pointer returned by the loader.
    */
-  typedef void (*apiproc)(void);
+  using apiproc = void (*)(void);
 
-  int load(void *handle, const std::vector<std::tuple<apiproc *, const char *>> &funcs, bool strict = true);
-  void *handle(const std::vector<const char *> &libs);
+  /**
+   * @brief Load named functions from an open shared library.
+   * @param handle Library whose symbols are queried.
+   * @param funcs Function pointer destinations and corresponding symbol names.
+   * @param strict Whether missing symbols make the operation fail.
+   * @return Zero on success or minus one when a required symbol is missing.
+   */
+  int load(library_t *handle, const std::vector<std::tuple<apiproc *, const char *>> &funcs, bool strict = true);
+  /**
+   * @brief Open the first available shared library from a nonempty list.
+   * @return Open library handle, or null if none could be loaded.
+   */
+  library_t *handle(const std::vector<const char *> &libs);
 
 }  // namespace dyn
 
@@ -63,6 +80,36 @@ namespace portal {
    * @brief Clear a restore token if it already exists on disk.
    */
   void clear_saved_token();
+
+  /**
+   * @brief Get path of the XDG Portal restore token.
+   *
+   * @return Path of token that may include the session desktop as a suffix (e.g. .gnome, .kde).
+   */
+  std::filesystem::path get_saved_token_path();
+
+  #ifdef SUNSHINE_TESTS
+  /**
+   * @brief Resolve and migrate a saved token using isolated test inputs.
+   *
+   * @param directory Directory containing test tokens.
+   * @param desktop Session desktop used to select the token suffix.
+   * @return Path of the selected test token.
+   */
+  std::filesystem::path get_saved_token_path_for_testing(const std::filesystem::path &directory, const std::string &desktop);
+
+  /**
+   * @brief Override the token path used by portal persistence in unit tests.
+   *
+   * @param path Token path used by load, save, clear and existence checks.
+   */
+  void set_saved_token_path_for_testing(const std::filesystem::path &path);
+
+  /**
+   * @brief Restore the production token path after a unit test.
+   */
+  void reset_saved_token_path_for_testing();
+  #endif
 
   /**
    * @brief Check if the Portal service responds to a DBus Ping within 2 seconds.
@@ -86,6 +133,47 @@ namespace platf {
    * @return `true` when the environment is safe to use; `false` if a variable could not be removed.
    */
   bool sanitize_process_environment();
+
+  /**
+   * @brief Log a hint when no graphical session is visible to Sunshine.
+   *
+   * Called after every capture method failed to initialize. When neither `WAYLAND_DISPLAY` nor `DISPLAY` is set
+   * and the configured capture method is not KMS, an error explains that Sunshine is not running inside a
+   * graphical session and how to export the session environment to systemd.
+   *
+   * @return `true` when the hint was logged; `false` when a session variable is set or KMS capture is configured.
+   */
+  bool log_missing_graphical_session_hint();
+
+  /**
+   * @brief Choose KMS capture if no capture method is chosen and a display is lit now.
+   *
+   * The capture method is chosen at startup, and KMS lists only lit displays: with every screen blanked then (power
+   * saving), none is chosen. This is called before each probe (display_names(), display()) to choose KMS once a
+   * display is lit. Only KMS is checked again, and only when the configured capture method is KMS or automatic.
+   *
+   * @return `true` when a capture method is chosen.
+   */
+  bool choose_kms_capture_if_none();
+
+  /**
+   * @brief Replace the KMS display check used by choose_kms_capture_if_none(), for tests.
+   *
+   * @param verifier Returns whether KMS has a display to capture; an empty function restores the real check.
+   */
+  void set_kms_verifier_for_testing(std::function<bool()> verifier);
+
+  /**
+   * @brief Forget the chosen capture method, for tests.
+   */
+  void reset_capture_sources_for_testing();
+
+  /**
+   * @brief Report whether KMS is the chosen capture method, for tests.
+   *
+   * @return `true` when KMS capture is chosen.
+   */
+  bool kms_capture_chosen_for_testing();
 
   /**
    * @brief Open a DRM card node and drop implicit DRM master, if any.

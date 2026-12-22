@@ -41,8 +41,12 @@
 #include "main.h"
 #include "nvhttp.h"
 #include "platform/permissions.h"
+#ifdef _WIN32
+  #include "platform/windows/display_pair.h"
+#endif
 #include "process.h"
 #include "system_tray.h"
+#include "updates.h"
 #include "upnp.h"
 #include "video.h"
 
@@ -73,20 +77,20 @@ void on_signal(int sig, FN &&fn) {
 }
 
 /**
- * @brief Cmd to func.
+ * @brief Dispatch commands through a common signature, ignoring arguments each command does not need.
  */
 std::map<std::string_view, std::function<int(const char *name, int argc, char **argv)>> cmd_to_func {
   {"creds"sv, [](const char *name, int argc, char **argv) {
      return args::creds(name, argc, argv);
    }},
-  {"help"sv, [](const char *name, int argc, char **argv) {
+  {"help"sv, [](const char *name, int, char **) {
      return args::help(name);
    }},
-  {"version"sv, [](const char *name, int argc, char **argv) {
+  {"version"sv, [](const char *, int, char **) {
      return args::version();
    }},
 #ifdef _WIN32
-  {"restore-nvprefs-undo"sv, [](const char *name, int argc, char **argv) {
+  {"restore-nvprefs-undo"sv, [](const char *, int, char **) {
      return args::restore_nvprefs_undo();
    }},
 #endif
@@ -297,6 +301,15 @@ int main(int argc, char *argv[]) {
   }
 
 #ifdef _WIN32
+  if (display_device_deinit_guard) {
+    display_pair::init(platf::appdata(), display_device::with_pair_lock, [](const char *message) {
+      BOOST_LOG(info) << "Display pair: " << message;
+    });
+  }
+  auto pair_guard = util::fail_guard([]() {
+    display_pair::shutdown();
+  });
+
   // Modify relevant NVIDIA control panel settings if the system has corresponding gpu
   if (nvprefs_instance.load()) {
     // Restore global settings to the undo file left by improper termination of sunshine.exe
@@ -405,6 +418,9 @@ int main(int argc, char *argv[]) {
       system_tray::end_tray();
     }
 
+#ifdef _WIN32
+    display_pair::shutdown();
+#endif
     display_device_deinit_guard = nullptr;
   });
 
@@ -425,6 +441,9 @@ int main(int argc, char *argv[]) {
       system_tray::end_tray();
     }
 
+#ifdef _WIN32
+    display_pair::shutdown();
+#endif
     display_device_deinit_guard = nullptr;
   });
 
@@ -545,7 +564,9 @@ int main(int argc, char *argv[]) {
     });
   }
 
+  auto update_worker = updates::start(tray_is_enabled && config::sunshine.system_tray ? &system_tray::show_update_result : nullptr);
   mainThreadLoop(shutdown_event);
+  update_worker.request_stop();
 
   permission_watcher.request_stop();
   if (permission_watcher.joinable()) {
@@ -557,6 +578,9 @@ int main(int argc, char *argv[]) {
   }
 #endif
 
+  if (update_worker.joinable()) {
+    update_worker.join();
+  }
   httpThread.join();
   configThread.join();
   rtspThread.join();

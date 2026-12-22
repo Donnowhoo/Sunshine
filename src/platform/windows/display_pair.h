@@ -1,0 +1,35 @@
+/**
+ * @file src/platform/windows/display_pair.h
+ * @brief Opt-in physical and standby display pairs owned by the Windows Sunshine process.
+ */
+#pragma once
+
+// standard includes
+#include <filesystem>
+#include <functional>
+
+namespace display_pair {
+  /// @brief Explicit local tray commands. No network endpoint can enroll or replace a display.
+  enum class action_e {
+    snapshot,  ///< Remember the two original extended panels.
+    enroll,  ///< Confirm the only two newly attached devices.
+    standby,  ///< Manually signal that both real panels are off.
+    wake,  ///< Request primary layout recovery.
+    disable,  ///< Disarm after the original layout has returned.
+    status  ///< Display the last result and recovery shortcut.
+  };
+
+  /// @brief Serialize the transition with normal display preparation and recovery.
+  using serialize_t = void (*)(const std::function<void()> &);
+  /// @brief Write a diagnostic to the existing application log.
+  using report_t = void (*)(const char *);
+
+  /// @brief Open an existing registration. A host without one has no background worker.
+  void init(const std::filesystem::path &directory, serialize_t serialize, report_t report);
+  /// @brief Stop listening before the application tears down its display manager.
+  void shutdown();
+  /// @brief Handle an interactive request from the local Windows tray.
+  void manage(action_e action);
+  /// @brief Return true only while a registered pair controller is running.
+  bool enabled();
+}  // namespace display_pair

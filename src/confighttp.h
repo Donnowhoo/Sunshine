@@ -36,13 +36,58 @@ namespace confighttp {
   // Main server start function
   void start();
 
+  /**
+   * @brief Register the Web UI routes of the configuration server.
+   *
+   * Routes are built from the current `web_ui_base_path`, so register them after the configuration is loaded.
+   *
+   * @param server Server to register the routes on.
+   */
+  void register_web_ui_routes(https_server_t &server);
+
   void print_req(const req_https_t &request);
   void send_response(const resp_https_t &response, const nlohmann::json &output_tree);
   void send_unauthorized(const resp_https_t &response, const req_https_t &request);
   void send_redirect(const resp_https_t &response, const req_https_t &request, const char *path);
+  /**
+   * @brief Get the configured Web UI base path when a request path is under it.
+   *
+   * Requests under the configured `web_ui_base_path` come through the external prefix; any other request is direct
+   * access, such as the system tray opening /pin, and keeps the root base path.
+   *
+   * @param request_path Path of the HTTP request.
+   * @return The configured base path without a trailing slash, or an empty view for direct access.
+   */
+  std::string_view web_ui_base_path_of(std::string_view request_path);
+  /**
+   * @brief Remove the configured Web UI base path from a request path.
+   *
+   * @param request_path Path of the HTTP request.
+   * @return The path relative to the Web UI root, starting with '/'.
+   */
+  std::string_view strip_web_ui_base_path(std::string_view request_path);
+  /**
+   * @brief Build a server route pattern that also matches under the configured Web UI base path.
+   *
+   * A request under the base path, as defined by web_ui_base_path_of(), only matches by its path relative to the base
+   * path, so a base path that equals a route, such as "/welcome", cannot select that route for its own landing page.
+   * Any other request matches the pattern unchanged.
+   *
+   * @param pattern Route regular expression anchored with "^/".
+   * @return The route pattern with an escaped base path prefix that is either consumed or excluded.
+   */
+  std::string web_ui_route(std::string_view pattern);
+  /**
+   * @brief Point the SPA entry document at the Web UI base path of the request.
+   *
+   * @param content SPA entry document containing the root base element.
+   * @param base_path Base path from web_ui_base_path_of(); empty keeps the root base element.
+   * @return The document with an HTML-escaped base element for the base path.
+   */
+  std::string web_ui_page_content(std::string content, std::string_view base_path);
   bool authenticate(const resp_https_t &response, const req_https_t &request);
-  void not_found(const resp_https_t &response, const req_https_t &request, const std::string &error_message = "Not Found");
-  void bad_request(const resp_https_t &response, const req_https_t &request, const std::string &error_message = "Bad Request");
+  void not_found(const resp_https_t &response, const std::string &error_message = "Not Found");
+  void bad_request(const resp_https_t &response, const std::string &error_message = "Bad Request");
   /**
    * @brief Check content type.
    *
@@ -64,14 +109,13 @@ namespace confighttp {
   bool validate_csrf_token(const resp_https_t &response, const req_https_t &request, const std::string &client_id);
   std::string get_client_id(const req_https_t &request);
   /**
-   * @brief Check app index.
+   * @brief Validate an application index and report an invalid index through the response.
    *
    * @param response HTTP response object to populate.
-   * @param request HTTP request data from the client.
    * @param index Zero-based index of the item being addressed.
-   * @return True when the request passes validation and processing may continue.
+   * @return True when the index identifies an existing application.
    */
-  bool check_app_index(const resp_https_t &response, const req_https_t &request, int index);
+  bool check_app_index(const resp_https_t &response, int index);
   /**
    * @brief Serve the Web UI single-page application entry document.
    *
@@ -90,6 +134,8 @@ namespace confighttp {
   void getFallbackPage(const resp_https_t &response, const req_https_t &request);
   void getAsset(const resp_https_t &response, const req_https_t &request);
   void browseDirectory(const resp_https_t &response, const req_https_t &request);
+  void getConfig(const resp_https_t &response, const req_https_t &request);
+  void saveConfig(const resp_https_t &response, const req_https_t &request);
   void getLocale(const resp_https_t &response, const req_https_t &request);
   void getCSRFToken(const resp_https_t &response, const req_https_t &request);
 
@@ -197,6 +243,11 @@ namespace confighttp {
 
   void resetPortalToken(const resp_https_t &response, const req_https_t &request);
 
+  /**
+   * @brief Save an application with optional fields normalized before persistence.
+   */
+  void saveApp(const resp_https_t &response, const req_https_t &request);
+
 #ifdef SUNSHINE_TESTS
   /**
    * @brief Replace native permission statuses for deterministic HTTP tests.
@@ -275,7 +326,7 @@ namespace confighttp {
 /**
  * @brief File-extension to MIME-type mapping used when serving the Web UI.
  */
-const std::map<std::string, std::string> mime_types = {
+const std::map<std::string, std::string, std::less<>> mime_types = {
   {"css", "text/css"},
   {"gif", "image/gif"},
   {"htm", "text/html"},

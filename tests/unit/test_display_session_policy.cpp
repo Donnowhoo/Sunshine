@@ -2,7 +2,10 @@
  * @file tests/unit/test_display_session_policy.cpp
  * @brief Test shared display reservations without accessing Windows displays.
  */
-#include <gtest/gtest.h>
+// test includes
+#include "../tests_common.h"
+
+// local includes
 #include <src/display_session_policy.h>
 
 TEST(DisplaySessionPolicy, DualThenSinglePreservesSettingsUntilBothLeave) {

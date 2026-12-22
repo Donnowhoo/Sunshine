@@ -8,8 +8,13 @@
   "sources": [
     {
       "type": "file",
-      "url": "https://github.com/LizardByte/build-deps/releases/download/v2026.1004.34232/Linux-x86_64-ffmpeg.tar.gz",
-      "sha256": "909b74cae27ad0d0d10dfd61f5cd04228617a565462057876172611f16f8f85a",
+      "x-renovate": {
+        "datasource": "github-release-attachments",
+        "depName": "LizardByte/build-deps",
+        "versioning": "semver"
+      },
+      "url": "https://github.com/LizardByte/build-deps/releases/download/v2026.1207.15500/Linux-x86_64-ffmpeg-encode.tar.gz",
+      "sha256": "c41b14e740a0c7796455818d48a76bdee41bb28e66c18d2a42cbd5d3df041ded",
       "dest-filename": "ffmpeg.tar.gz",
       "only-arches": [
         "x86_64"
@@ -18,13 +23,18 @@
         "type": "json",
         "url": "https://api.github.com/repos/LizardByte/build-deps/releases/latest",
         "version-query": ".tag_name",
-        "url-query": ".assets[] | select(.name==\"Linux-x86_64-ffmpeg.tar.gz\") | .browser_download_url"
+        "url-query": ".assets[] | select(.name==\"Linux-x86_64-ffmpeg-encode.tar.gz\") | .browser_download_url"
       }
     },
     {
       "type": "file",
-      "url": "https://github.com/LizardByte/build-deps/releases/download/v2026.1004.34232/Linux-aarch64-ffmpeg.tar.gz",
-      "sha256": "9a8c489ff2eca949f6138d12e7a57469727ddeb48cbe5842d6225dab4a68a2a8",
+      "x-renovate": {
+        "datasource": "github-release-attachments",
+        "depName": "LizardByte/build-deps",
+        "versioning": "semver"
+      },
+      "url": "https://github.com/LizardByte/build-deps/releases/download/v2026.1207.15500/Linux-aarch64-ffmpeg-encode.tar.gz",
+      "sha256": "8959798fd16ce00002c361a8c740fb5cab7de191865f7f66991337fc096935bf",
       "dest-filename": "ffmpeg.tar.gz",
       "only-arches": [
         "aarch64"
@@ -33,7 +43,7 @@
         "type": "json",
         "url": "https://api.github.com/repos/LizardByte/build-deps/releases/latest",
         "version-query": ".tag_name",
-        "url-query": ".assets[] | select(.name==\"Linux-aarch64-ffmpeg.tar.gz\") | .browser_download_url"
+        "url-query": ".assets[] | select(.name==\"Linux-aarch64-ffmpeg-encode.tar.gz\") | .browser_download_url"
       }
     }
   ]
