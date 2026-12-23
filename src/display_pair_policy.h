@@ -15,6 +15,11 @@ namespace display_pair {
     dummy  ///< Both registered dongles are available.
   };
 
+  /// @brief Offer signal-only switching only if both destinations are present and one is verified active.
+  constexpr bool direct_power(bool known, unsigned physical, unsigned dummy, choice_e verified) {
+    return known && physical == 2 && dummy == 2 && verified != choice_e::hold;
+  }
+
   /// @brief Bound the quiet period for transient panels without sleeping in the display scheduler.
   struct recovery_t {
     std::uint64_t busy_until {};  ///< Deadline for one uninterrupted BrightControl operation.
@@ -33,7 +38,7 @@ namespace display_pair {
     }
 
     /// @brief Return milliseconds until another inventory check, or zero for immediate handling.
-    unsigned wait_ms(std::uint64_t now, bool busy, bool command, bool visible, bool disturbed) {
+    unsigned wait_ms(std::uint64_t now, bool busy, bool command, bool visible, bool disturbed, bool missing_panel = false) {
       if (!busy) {
         busy_until = 0;
       } else if (!busy_until) {
@@ -49,6 +54,11 @@ namespace display_pair {
       if (!disturbed || !waking(now)) {
         repair_after = 0;
         return 0;
+      }
+      // A link can disappear briefly after the first successful wake. Leave a
+      // visible desktop alone until a device notification or the wake deadline.
+      if (missing_panel) {
+        return static_cast<unsigned>(wake_until - now);
       }
       if (!repair_after) {
         repair_after = now + 1300;

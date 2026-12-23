@@ -98,6 +98,36 @@ TEST(DisplayPair, SustainedDriftGetsOneBoundedRepairWindow) {
   EXPECT_EQ(guard.wait_ms(9050, false, false, true, true), 0u);
 }
 
+TEST(DisplayPair, MissingPanelsDuringWakeDoNotEagerlyActivateStandby) {
+  recovery_t guard;
+  guard.wake(1000);
+  EXPECT_EQ(guard.wait_ms(2600, false, false, true, true, true), 5400u);
+  EXPECT_EQ(guard.wait_ms(5000, false, false, true, true, true), 3000u);
+  EXPECT_EQ(guard.wait_ms(5100, false, false, true, false), 0u);
+  EXPECT_EQ(guard.wait_ms(6000, false, false, true, true, true), 2000u);
+  EXPECT_EQ(guard.wait_ms(8000, false, false, true, true, true), 0u);
+}
+
+TEST(DisplayPair, WakeGuardNeverBlocksHeadlessRecoveryOrAnExplicitCommand) {
+  recovery_t guard;
+  guard.wake(1000);
+  EXPECT_EQ(guard.wait_ms(2100, false, false, false, true, true), 0u);
+  EXPECT_EQ(guard.wait_ms(2200, true, true, true, true, true), 0u);
+  EXPECT_TRUE(guard.wait_ms(2300, false, false, true, true) > 0);
+  EXPECT_EQ(guard.wait_ms(3700, false, false, true, true), 0u);
+}
+
+TEST(DisplayPair, DirectPowerRequiresVerifiedEnrollmentAndPreservesTheWakePath) {
+  EXPECT_FALSE(direct_power(false, 2, 2, choice_e::physical));
+  EXPECT_FALSE(direct_power(true, 2, 1, choice_e::physical));
+  EXPECT_FALSE(direct_power(true, 1, 2, choice_e::physical));
+  EXPECT_FALSE(direct_power(true, 2, 2, choice_e::hold));
+  EXPECT_TRUE(direct_power(true, 2, 2, choice_e::physical));
+  EXPECT_TRUE(direct_power(true, 2, 2, choice_e::dummy));
+  EXPECT_FALSE(direct_power(true, 1, 2, choice_e::dummy));
+  EXPECT_FALSE(direct_power(true, 0, 2, choice_e::dummy));
+}
+
 TEST(DisplayPair, WakeDoesNotInterpretTransientDummyAsNewOffRequest) {
   policy_t policy;
   policy.power(true);
