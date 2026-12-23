@@ -344,6 +344,22 @@ namespace NVENC_NAMESPACE {
       NV_ENC_BUFFER_FORMAT buffer_format
     ) const;
 
+    /**
+     * @brief Encoder-thread state for a negotiated dual stream with hardware bitrate support.
+     */
+    struct span_rate_t {
+      std::shared_ptr<span_transport::feedback_t> feedback;  ///< Per-client repair counters.
+      NV_ENC_INITIALIZE_PARAMS initial {};  ///< Initialization snapshot with no borrowed config pointer.
+      NV_ENC_CONFIG original {};  ///< Immutable original quality ceiling.
+      span_transport::quality_t quality;  ///< Rate hysteresis for this encoder only.
+      std::chrono::steady_clock::time_point since {std::chrono::steady_clock::now()};  ///< Start of the current sample.
+      unsigned frames {};  ///< Frames submitted during this sample.
+    };
+
+    /// @brief Adjust only the bit budget between completed frames, without resetting references.
+    void update_span_rate();
+
+    std::unique_ptr<span_rate_t> span_rate;  ///< Absent in manual and single-monitor sessions.
     NV_ENC_OUTPUT_PTR output_bitstream = nullptr;
 
     struct {

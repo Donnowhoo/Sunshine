@@ -527,6 +527,7 @@ namespace nvhttp {
     launch_session->enable_hdr = util::from_view(get_arg(args, "hdrMode", "0"));
     launch_session->span_displays = util::from_view(get_arg(args, "sunshineSpanDisplays", "0")) != 0;
     launch_session->span_client_layout = get_arg(args, "sunshineSpanLayout", "");
+    launch_session->span_adaptive = launch_session->span_displays && get_arg(args, "sunshineSpanAdaptive", "0") == "1";
     if (launch_session->span_displays) {
       BOOST_LOG(info) << "Client requested a spanned capture of all displays with client layout ["sv << launch_session->span_client_layout << ']';
     }

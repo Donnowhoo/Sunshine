@@ -8,6 +8,7 @@
 #include <chrono>
 #include <deque>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string_view>
@@ -17,6 +18,7 @@
 // local includes
 #include "input.h"
 #include "platform/common.h"
+#include "span_transport.h"
 #include "thread_safe.h"
 #include "video_colorspace.h"
 
@@ -62,6 +64,7 @@ namespace video {
     int enableIntraRefresh;  ///< Intra refresh setting: 0 = disabled, 1 = enabled.
     int spanDisplays = 0;  ///< Spanned capture: 0 = capture one display, 1 = combine all displays of one GPU into one image.
     std::string spanClientLayout {};  ///< Client monitor layout for a spanned capture, as produced by platf::span_layout_to_string().
+    std::shared_ptr<span_transport::feedback_t> spanFeedback {};  ///< Feedback shared only within this stream.
   };
 
   /**

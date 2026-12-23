@@ -676,12 +676,25 @@ namespace NVENC_NAMESPACE {
                      << frame_size_format % (client_config.bitrate / 8. / client_config.framerate) << " kB";
     log_created_encoder(init_params, enc_config, config, client_config, buffer_format);
 
+    if (client_config.spanDisplays && client_config.spanFeedback && client_config.spanFeedback->adaptive &&
+        nvenc->nvEncReconfigureEncoder && get_encoder_cap(init_params.encodeGUID, NV_ENC_CAPS_SUPPORT_DYN_BITRATE_CHANGE) > 0) {
+      span_rate = std::make_unique<span_rate_t>();
+      span_rate->initial = init_params;
+      span_rate->initial.encodeConfig = nullptr;
+      span_rate->original = enc_config;
+      span_rate->feedback = client_config.spanFeedback;
+      span_rate->feedback->video_kbps.store(0, std::memory_order_relaxed);
+      span_rate->feedback->losses.store(0, std::memory_order_relaxed);
+      BOOST_LOG(info) << "NvEnc: dual monitor adaptive bitrate enabled";
+    }
+
     encoder_state = {};
     fail_guard.disable();
     return true;
   }
 
   void nvenc_base::destroy_encoder() {
+    span_rate.reset();
     if (output_bitstream) {
       if (nvenc_failed(nvenc->nvEncDestroyBitstreamBuffer(encoder, output_bitstream))) {
         BOOST_LOG(error) << "NvEnc: NvEncDestroyBitstreamBuffer() failed: " << last_nvenc_error_string;
@@ -712,6 +725,40 @@ namespace NVENC_NAMESPACE {
     encoder_params = {};
   }
 
+  void nvenc_base::update_span_rate() {
+    auto &rate = *span_rate;
+    const auto now = std::chrono::steady_clock::now();
+    if (now - rate.since < std::chrono::seconds(2)) {
+      ++rate.frames;
+      return;
+    }
+
+    const auto frames = std::exchange(rate.frames, 1U);
+    const auto losses = rate.feedback->losses.exchange(0, std::memory_order_relaxed);
+    rate.since = now;
+    if (!rate.quality.sample(frames, losses)) {
+      return;
+    }
+
+    auto next = rate.original;
+    next.rcParams.averageBitRate = static_cast<std::uint32_t>(
+      static_cast<std::uint64_t>(rate.original.rcParams.averageBitRate) * rate.quality.percent / 100
+    );
+    NV_ENC_RECONFIGURE_PARAMS request {};
+    request.version = NV_ENC_RECONFIGURE_PARAMS_VER;
+    request.reInitEncodeParams = rate.initial;
+    request.reInitEncodeParams.encodeConfig = &next;
+    if (nvenc_failed(nvenc->nvEncReconfigureEncoder(encoder, &request))) {
+      BOOST_LOG(warning) << "NvEnc: keeping last working dual bitrate after driver rejection: " << last_nvenc_error_string;
+      span_rate.reset();
+      return;
+    }
+    const auto kbps = next.rcParams.averageBitRate / 1000;
+    rate.feedback->video_kbps.store(static_cast<int>(kbps), std::memory_order_relaxed);
+    BOOST_LOG(info) << "NvEnc: dual video target " << kbps << " Kbps after " << losses
+                    << " incomplete frames reported for " << frames << " encoded";
+  }
+
   ::nvenc::nvenc_encoded_frame nvenc_base::encode_frame(uint64_t frame_index, bool force_idr) {
     if (!encoder) {
       return {};
@@ -719,6 +766,10 @@ namespace NVENC_NAMESPACE {
 
     assert(registered_input_buffer);
     assert(output_bitstream);
+
+    if (span_rate) {
+      update_span_rate();
+    }
 
     if (!synchronize_input_buffer()) {
       BOOST_LOG(error) << "NvEnc: failed to synchronize input buffer";
@@ -802,7 +853,9 @@ namespace NVENC_NAMESPACE {
     }
 
     if (first_frame >= encoder_state.last_rfi_range.first && last_frame <= encoder_state.last_rfi_range.second) {
-      BOOST_LOG(debug) << "NvEnc: rfi request " << first_frame << "-" << last_frame << " already done";
+      if (!span_rate) {
+        BOOST_LOG(debug) << "NvEnc: rfi request " << first_frame << "-" << last_frame << " already done";
+      }
       return true;
     }
 

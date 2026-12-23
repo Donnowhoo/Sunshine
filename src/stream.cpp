@@ -753,6 +753,13 @@ namespace stream {
       return;
     }
 
+    // On the inbound control channel 0x5502 is a frame repair report. Avoid
+    // formatting a hex dump for every repaired/lost block on a busy dual stream.
+    if (type == span_transport::fec_status_type && session->config.monitor.spanFeedback) {
+      session->config.monitor.spanFeedback->report(payload);
+      return;
+    }
+
     auto cb = _map_type_cb.find(type);
     if (cb == std::end(_map_type_cb)) {
       BOOST_LOG(debug)
@@ -1249,10 +1256,12 @@ namespace stream {
       auto firstFrame = frames[0];
       auto lastFrame = frames[1];
 
-      BOOST_LOG(debug)
-        << "type [IDX_INVALIDATE_REF_FRAMES]"sv << std::endl
-        << "firstFrame [" << firstFrame << ']' << std::endl
-        << "lastFrame [" << lastFrame << ']';
+      if (!session->config.monitor.spanDisplays) {
+        BOOST_LOG(debug)
+          << "type [IDX_INVALIDATE_REF_FRAMES]"sv << std::endl
+          << "firstFrame [" << firstFrame << ']' << std::endl
+          << "lastFrame [" << lastFrame << ']';
+      }
 
       session->video.invalidate_ref_frames_events->raise(std::make_pair(firstFrame, lastFrame));
     });
@@ -1674,6 +1683,10 @@ namespace stream {
   }
 #endif
 
+  namespace session {
+    std::atomic_uint running_sessions {};  ///< Active sessions sharing the video sender.
+  }  // namespace session
+
   /**
    * @brief Run the broadcast video sender thread.
    *
@@ -1821,6 +1834,15 @@ namespace stream {
         // Generic Segmentation Offload on Linux can't do more than 64.
         send_batch_size = std::min<size_t>(64, send_batch_size);
 
+        const auto &monitor = session->config.monitor;
+        const auto adjusted = monitor.spanFeedback ? monitor.spanFeedback->video_kbps.load(std::memory_order_relaxed) : 0;
+        const auto pace = monitor.spanDisplays ?
+                            span_transport::pacing(true, session::running_sessions.load(std::memory_order_relaxed), adjusted > 0 ? adjusted : monitor.bitrate, monitor.framerate, blocksize + (session->video.cipher ? sizeof(video_packet_enc_prefix_t) : 0)) :
+                            span_transport::pacing_t {};
+        if (pace.batch) {
+          send_batch_size = std::min(send_batch_size, pace.batch);
+        }
+
         // Don't ignore the last ratecontrol group of the previous frame
         auto ratecontrol_frame_start = std::max(ratecontrol_next_frame_start, std::chrono::steady_clock::now());
 
@@ -1922,11 +1944,19 @@ namespace stream {
               // Do pacing within the frame.
               // Also trigger pacing before the first send_batch() of the frame
               // to account for the last send_batch() of the previous frame.
-              if (ratecontrol_group_packets_sent >= ratecontrol_packets_in_1ms || ratecontrol_frame_packets_sent == 0) {
+              if (pace.batch || ratecontrol_group_packets_sent >= ratecontrol_packets_in_1ms || ratecontrol_frame_packets_sent == 0) {
                 auto due = ratecontrol_frame_start +
                            std::chrono::duration_cast<std::chrono::nanoseconds>(1ms) *
                              ratecontrol_frame_packets_sent / ratecontrol_packets_in_1ms;
 
+                // Use absolute deadlines: late timers cannot add drift to subsequent
+                // groups or carry an extra pacing delay into the next frame.
+                if (pace.batch) {
+                  const auto paced_due = ratecontrol_frame_start + pace.offset(ratecontrol_frame_packets_sent);
+                  if (due < paced_due) {
+                    due = paced_due;
+                  }
+                }
                 auto now = std::chrono::steady_clock::now();
                 if (now < due) {
                   timer->sleep_for(due - now);
@@ -2330,8 +2360,6 @@ namespace stream {
   }
 
   namespace session {
-    std::atomic_uint running_sessions;  ///< Running sessions.
-
     /**
      * @brief Platform handle returned from stream setup.
      */
@@ -2384,6 +2412,10 @@ namespace stream {
       session.audioThread.join();
       BOOST_LOG(debug) << "Waiting for control to end..."sv;
       session.controlEnd.view();
+      if (const auto &feedback = session.config.monitor.spanFeedback) {
+        BOOST_LOG(info) << "Dual monitor: "sv << feedback->reports << " repair reports, "sv
+                        << feedback->incomplete << " distinct incomplete frames reported"sv;
+      }
       // Reset input on session stop to avoid stuck repeated keys
       BOOST_LOG(debug) << "Resetting Input..."sv;
       input::reset(session.input, session.mail);
