@@ -30,8 +30,8 @@ namespace rtsp_stream {
 
 namespace display_device {
 #ifdef _WIN32
-  /// @brief Serialize a registered pair transition with stream admission and settings recovery.
-  void with_pair_lock(const std::function<void()> &operation);
+  /// @brief Serialize a pair transition and indicate whether the desktop is free of active stream leases.
+  void with_pair_lock(const std::function<void(bool)> &operation);
 #endif
   /**
    * @brief Reserve physical display settings through connection setup and streaming.

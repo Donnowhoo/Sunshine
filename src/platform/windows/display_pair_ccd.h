@@ -151,6 +151,38 @@ namespace display_pair {
       return choice_e::hold;
     }
 
+    /// @brief Compare active desktop modes by stable panel path, not by reusable Windows source numbers.
+    bool restored(const profile_t &p) const {
+      if (current(p) != choice_e::physical) {
+        return false;
+      }
+      for (const auto &panel : p.panels) {
+        const auto &r = *find(panel.id)->active();
+        if (r.sourceInfo.modeInfoIdx >= raw.modes.size() || r.targetInfo.modeInfoIdx >= raw.modes.size() ||
+            r.targetInfo.rotation != DISPLAYCONFIG_ROTATION_IDENTITY) {
+          return false;
+        }
+        const auto &src = raw.modes[r.sourceInfo.modeInfoIdx];
+        const auto &dst = raw.modes[r.targetInfo.modeInfoIdx];
+        if (src.infoType != DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE || dst.infoType != DISPLAYCONFIG_MODE_INFO_TYPE_TARGET ||
+            src.id != r.sourceInfo.id || dst.id != r.targetInfo.id) {
+          return false;
+        }
+        const auto &a = src.sourceMode;
+        const auto &b = panel.source;
+        const auto &active = dst.targetMode.targetVideoSignalInfo;
+        const auto &saved = panel.target.targetVideoSignalInfo;
+        if (a.width != b.width || a.height != b.height || a.position.x != b.position.x || a.position.y != b.position.y ||
+            active.activeSize.cx != saved.activeSize.cx || active.activeSize.cy != saved.activeSize.cy ||
+            std::uint64_t(active.vSyncFreq.Numerator) * saved.vSyncFreq.Denominator !=
+              std::uint64_t(saved.vSyncFreq.Numerator) * active.vSyncFreq.Denominator ||
+            (saved.vSyncFreq.Denominator && !active.vSyncFreq.Denominator)) {
+          return false;
+        }
+      }
+      return true;
+    }
+
     /// @brief Reject unplug, target ID reassignment or active-source changes during validation.
     bool still_matches(const inventory_t &other) const {
       if (outputs.size() != other.outputs.size()) {
@@ -235,51 +267,58 @@ namespace display_pair {
     if (!left || !right) {
       return std::nullopt;
     }
-    // Exact physical signal first, then OS-selected timing for the saved desktop geometry.
+    // Keep the saved desktop size first. Windows may otherwise select 30 Hz
+    // for an inactive target even when the driver accepts 60 Hz on both.
+    constexpr std::array<DISPLAYCONFIG_RATIONAL, 3> rates {{{60, 1}, {60000, 1001}, {0, 0}}};
     for (int width : {-1, 0, 1920, 1280}) {
       if ((real && width > 0) || (!real && width < 0)) {
         continue;
       }
-      for (int cost = 0; cost <= 2; ++cost) {
-        for (const auto &a : left->routes) {
-          for (const auto &b : right->routes) {
-            if (a.sourceInfo.id == b.sourceInfo.id || !a.targetInfo.targetAvailable || !b.targetInfo.targetAvailable ||
-                (a.sourceInfo.id != p.panels[0].source_id) + (b.sourceInfo.id != p.panels[1].source_id) != cost) {
-              continue;
-            }
-            layout_t candidate {{a, b}, std::vector<DISPLAYCONFIG_MODE_INFO>(width < 0 ? 4 : 2)};
-            for (unsigned i = 0; i < 2; ++i) {
-              auto &r = candidate.paths[i];
-              const auto &panel = p.panels[i];
-              r.flags = DISPLAYCONFIG_PATH_ACTIVE;
-              r.sourceInfo.statusFlags = r.targetInfo.statusFlags = 0;
-              r.sourceInfo.modeInfoIdx = i;
-              r.targetInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
-              r.targetInfo.rotation = DISPLAYCONFIG_ROTATION_IDENTITY;
-              r.targetInfo.scaling = DISPLAYCONFIG_SCALING_PREFERRED;
-              r.targetInfo.refreshRate = {};
-              r.targetInfo.scanLineOrdering = DISPLAYCONFIG_SCANLINE_ORDERING_UNSPECIFIED;
-              auto &s = candidate.modes[i];
-              s.infoType = DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE;
-              s.id = r.sourceInfo.id;
-              s.adapterId = r.sourceInfo.adapterId;
-              s.sourceMode = panel.source;
-              if (width > 0) {
-                s.sourceMode.width = width;
-                s.sourceMode.height = width * 9 / 16;
-                s.sourceMode.position = {i == 0 ? 0L : (panel.source.position.x < 0 ? -width : width), 0};
-              } else if (width < 0) {
-                auto &t = candidate.modes[i + 2];
-                t.infoType = DISPLAYCONFIG_MODE_INFO_TYPE_TARGET;
-                t.id = r.targetInfo.id;
-                t.adapterId = r.targetInfo.adapterId;
-                t.targetMode = panel.target;
-                r.targetInfo.modeInfoIdx = i + 2;
-                r.targetInfo.scaling = panel.scaling;
+      for (const auto &rate : rates) {
+        if (real && rate.Numerator) {
+          continue;
+        }
+        for (int cost = 0; cost <= 2; ++cost) {
+          for (const auto &a : left->routes) {
+            for (const auto &b : right->routes) {
+              if (a.sourceInfo.id == b.sourceInfo.id || !a.targetInfo.targetAvailable || !b.targetInfo.targetAvailable ||
+                  (a.sourceInfo.id != p.panels[0].source_id) + (b.sourceInfo.id != p.panels[1].source_id) != cost) {
+                continue;
               }
-            }
-            if (validate(candidate)) {
-              return candidate;
+              layout_t candidate {{a, b}, std::vector<DISPLAYCONFIG_MODE_INFO>(width < 0 ? 4 : 2)};
+              for (unsigned i = 0; i < 2; ++i) {
+                auto &r = candidate.paths[i];
+                const auto &panel = p.panels[i];
+                r.flags = DISPLAYCONFIG_PATH_ACTIVE;
+                r.sourceInfo.statusFlags = r.targetInfo.statusFlags = 0;
+                r.sourceInfo.modeInfoIdx = i;
+                r.targetInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+                r.targetInfo.rotation = DISPLAYCONFIG_ROTATION_IDENTITY;
+                r.targetInfo.scaling = DISPLAYCONFIG_SCALING_PREFERRED;
+                r.targetInfo.refreshRate = rate;
+                r.targetInfo.scanLineOrdering = rate.Numerator ? DISPLAYCONFIG_SCANLINE_ORDERING_PROGRESSIVE : DISPLAYCONFIG_SCANLINE_ORDERING_UNSPECIFIED;
+                auto &s = candidate.modes[i];
+                s.infoType = DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE;
+                s.id = r.sourceInfo.id;
+                s.adapterId = r.sourceInfo.adapterId;
+                s.sourceMode = panel.source;
+                if (width > 0) {
+                  s.sourceMode.width = width;
+                  s.sourceMode.height = width * 9 / 16;
+                  s.sourceMode.position = {i == 0 ? 0L : (panel.source.position.x < 0 ? -width : width), 0};
+                } else if (width < 0) {
+                  auto &t = candidate.modes[i + 2];
+                  t.infoType = DISPLAYCONFIG_MODE_INFO_TYPE_TARGET;
+                  t.id = r.targetInfo.id;
+                  t.adapterId = r.targetInfo.adapterId;
+                  t.targetMode = panel.target;
+                  r.targetInfo.modeInfoIdx = i + 2;
+                  r.targetInfo.scaling = panel.scaling;
+                }
+              }
+              if (validate(candidate)) {
+                return candidate;
+              }
             }
           }
         }
@@ -294,7 +333,7 @@ namespace display_pair {
     if (pair == choice_e::hold || !all.known(p)) {
       return false;
     }
-    if (!restore && all.current(p) == pair) {
+    if ((!restore && all.current(p) == pair) || (pair == choice_e::physical && all.restored(p))) {
       return true;
     }
     const auto previous = desktop.read(false);
@@ -331,6 +370,14 @@ namespace display_pair {
     }
     const auto now = desktop.read(true);
     if (!now.known(p)) {
+      return false;
+    }
+    // A mixed desktop observed during hotplug is not a valid recovery point.
+    // Leave a visible desktop for the bounded retry instead of flashing three
+    // outputs a second time. Preserve emergency rollback if all outputs vanished.
+    if (previous.outputs.size() > 2 && std::any_of(now.outputs.begin(), now.outputs.end(), [](const auto &o) {
+          return o.active() != nullptr;
+        })) {
       return false;
     }
     for (const auto &o : previous.outputs) {

@@ -60,6 +60,54 @@ TEST(DisplayPair, NewDevicesAndPartialPairsNeverTriggerRemoval) {
   EXPECT_EQ(p.select(1, 1, false), choice_e::hold);
 }
 
+TEST(DisplayPair, BrightControlBusyDefersAutomaticReattachButNotCommands) {
+  recovery_t guard;
+  EXPECT_TRUE(guard.wait_ms(1000, true, false, true, true) > 0);
+  EXPECT_TRUE(guard.wait_ms(1440, true, false, true, true) > 0);
+  EXPECT_EQ(guard.wait_ms(1760, true, true, true, true), 0u);
+  EXPECT_EQ(guard.wait_ms(2120, false, false, true, true), 0u);
+}
+
+TEST(DisplayPair, BusyCannotStrandAHeadlessDesktopOrBlockRecoveryForever) {
+  recovery_t guard;
+  EXPECT_TRUE(guard.wait_ms(1800, true, false, true, true) > 0);
+  EXPECT_EQ(guard.wait_ms(2000, true, false, false, true), 0u);
+  EXPECT_EQ(guard.wait_ms(8500, true, false, true, true), 0u);
+  EXPECT_EQ(guard.wait_ms(9500, true, false, true, true), 0u);
+  EXPECT_EQ(guard.wait_ms(9700, false, false, true, true), 0u);
+  EXPECT_TRUE(guard.wait_ms(9800, true, false, true, true) > 0);
+}
+
+TEST(DisplayPair, CoalescesWakeHotplugAndCancelsRepairWhenPanelsReturn) {
+  recovery_t guard;
+  guard.wake(1000);
+  EXPECT_TRUE(guard.wait_ms(3100, false, false, true, true) > 0);
+  EXPECT_TRUE(guard.wait_ms(3650, false, false, true, true) > 0);
+  EXPECT_EQ(guard.wait_ms(3990, false, false, true, false), 0u);
+  EXPECT_TRUE(guard.wait_ms(4300, false, false, true, true) > 0);
+  EXPECT_EQ(guard.wait_ms(4301, false, true, true, true), 0u);
+}
+
+TEST(DisplayPair, SustainedDriftGetsOneBoundedRepairWindow) {
+  recovery_t guard;
+  guard.wake(0);
+  EXPECT_TRUE(guard.wait_ms(2010, false, false, true, true) > 0);
+  EXPECT_EQ(guard.wait_ms(3600, false, false, true, true), 0u);
+  EXPECT_EQ(guard.wait_ms(3601, false, false, true, false), 0u);
+  EXPECT_FALSE(guard.waking(9000));
+  EXPECT_EQ(guard.wait_ms(9050, false, false, true, true), 0u);
+}
+
+TEST(DisplayPair, WakeDoesNotInterpretTransientDummyAsNewOffRequest) {
+  policy_t policy;
+  policy.power(true);
+  EXPECT_EQ(policy.select(2, 2, false, choice_e::physical), choice_e::physical);
+  EXPECT_EQ(policy.select(2, 2, false, choice_e::dummy, false), choice_e::physical);
+  EXPECT_FALSE(policy.off);
+  policy.power(false);
+  EXPECT_EQ(policy.select(2, 2, false, choice_e::physical, false), choice_e::dummy);
+}
+
 #ifdef _WIN32
   // local includes
   #include "src/platform/windows/display_pair_ccd.h"
@@ -228,5 +276,122 @@ TEST(DisplayPair, TransactionsAreIdempotentAndRollbackPartialActivation) {
   EXPECT_EQ(api.writes, 3);
   EXPECT_TRUE(transition(api, api.read(true), p, choice_e::physical, true));
   EXPECT_EQ(api.writes, 4);
+}
+
+TEST(DisplayPair, RequestsProgressive60ForBothStandbyOutputsBeforeAutomaticTiming) {
+  auto p = simulated(false, false).snapshot();
+  auto map = simulated(false, true);
+  ASSERT_TRUE(map.enroll(p));
+  const auto selected = plan(map, p, choice_e::dummy, [](auto &) {
+    return true;
+  });
+  ASSERT_TRUE(selected.has_value());
+  for (const auto &path : selected->paths) {
+    EXPECT_EQ(path.targetInfo.refreshRate.Numerator, 60u);
+    EXPECT_EQ(path.targetInfo.refreshRate.Denominator, 1u);
+    EXPECT_EQ(path.targetInfo.scanLineOrdering, DISPLAYCONFIG_SCANLINE_ORDERING_PROGRESSIVE);
+    EXPECT_EQ(path.targetInfo.modeInfoIdx, DISPLAYCONFIG_PATH_MODE_IDX_INVALID);
+  }
+}
+
+TEST(DisplayPair, KeepsSavedGeometryIfBothSixtyHertzVariantsFail) {
+  auto p = simulated(false, false).snapshot();
+  auto map = simulated(false, true);
+  ASSERT_TRUE(map.enroll(p));
+  const auto selected = plan(map, p, choice_e::dummy, [](auto &layout) {
+    return !layout.paths[0].targetInfo.refreshRate.Numerator;
+  });
+  ASSERT_TRUE(selected.has_value());
+  EXPECT_EQ(selected->modes[1].sourceMode.width, 2560u);
+  EXPECT_EQ(selected->paths[1].targetInfo.scanLineOrdering, DISPLAYCONFIG_SCANLINE_ORDERING_UNSPECIFIED);
+}
+
+TEST(DisplayPair, SupportsFractionalSixtyWithoutReducingResolution) {
+  auto p = simulated(false, false).snapshot();
+  auto map = simulated(false, true);
+  ASSERT_TRUE(map.enroll(p));
+  const auto selected = plan(map, p, choice_e::dummy, [](auto &layout) {
+    return layout.paths[1].targetInfo.refreshRate.Denominator == 1001;
+  });
+  ASSERT_TRUE(selected.has_value());
+  EXPECT_EQ(selected->modes[0].sourceMode.height, 1440u);
+  EXPECT_EQ(selected->paths[0].targetInfo.refreshRate.Numerator, 60000u);
+}
+
+TEST(DisplayPair, NoSecondWriteForAlreadyRestoredPhysicalLayout) {
+  auto p = simulated(false, false).snapshot();
+  auto map = simulated(false, true);
+  ASSERT_TRUE(map.enroll(p));
+  fake_desktop_t api {};
+  EXPECT_TRUE(transition(api, map, p, choice_e::physical, true));
+  EXPECT_EQ(api.writes, 0);
+}
+
+TEST(DisplayPair, RestoresChangedGeometryOrRefreshOnWake) {
+  auto p = simulated(false, false).snapshot();
+  auto map = simulated(false, true);
+  ASSERT_TRUE(map.enroll(p));
+  for (int problem = 0; problem < 3; ++problem) {
+    auto changed = map;
+    if (problem == 0) {
+      changed.raw.modes[1].sourceMode.width = 1920;
+    } else if (problem == 1) {
+      changed.raw.modes[1].sourceMode.position.x = 1920;
+    } else {
+      p.panels[1].target.targetVideoSignalInfo.vSyncFreq = {165, 1};
+      changed.raw.modes[3].targetMode.targetVideoSignalInfo.vSyncFreq = {60, 1};
+    }
+    fake_desktop_t api {};
+    EXPECT_TRUE(transition(api, changed, p, choice_e::physical, true));
+    EXPECT_EQ(api.writes, 1);
+  }
+}
+
+TEST(DisplayPair, DoesNotReapplyTransientThirdOutputAfterWakeRace) {
+  auto p = simulated(false, false).snapshot();
+  auto map = simulated(false, true);
+  ASSERT_TRUE(map.enroll(p));
+  map.outputs[2].routes[0].flags = DISPLAYCONFIG_PATH_ACTIVE;
+  map.outputs[2].routes[0].sourceInfo.id = 2;
+
+  // A wake can briefly leave two real outputs plus one dongle.
+  struct desktop_with_extra_t {
+    inventory_t before;  ///< Three active outputs during a reconnect.
+    unsigned writes {};  ///< Layout applications.
+
+    /// @brief Simulate a transient target loss immediately after the first write.
+    inventory_t read(bool all) const {
+      if (writes) {
+        auto next = simulated(false, all);
+        if (all) {
+          auto available = before.outputs[2].routes[0];
+          available.flags = 0;
+          next.outputs[2].routes.push_back(available);
+        } else {
+          next.outputs.pop_back();
+        }
+        return next;
+      }
+      if (all) {
+        return before;
+      }
+      auto active = before;
+      active.outputs.pop_back();
+      active.raw.paths.push_back(*active.outputs.back().active());
+      return active;
+    }
+
+    /// @brief Accept both a repair and a possible rollback.
+    bool submit(layout_t &, bool validate) {
+      if (!validate) {
+        ++writes;
+      }
+      return true;
+    }
+  };
+
+  desktop_with_extra_t api {map};
+  EXPECT_FALSE(transition(api, map, p, choice_e::physical, true));
+  EXPECT_EQ(api.writes, 1u);
 }
 #endif

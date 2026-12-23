@@ -946,12 +946,12 @@ namespace display_device {
   }
 
 #ifdef _WIN32
-  void with_pair_lock(const std::function<void()> &operation) {
+  void with_pair_lock(const std::function<void(bool)> &operation) {
     std::lock_guard admission {DISPLAY_SESSIONS.mutex};
     std::lock_guard lock {DD_DATA.mutex};
     if (DD_DATA.sm_instance) {
       DD_DATA.sm_instance->execute([&operation](auto &) {
-        operation();
+        operation(DISPLAY_SESSIONS.policy.can_prepare());
       });
     }
   }

@@ -19,8 +19,8 @@ namespace display_pair {
     status  ///< Display the last result and recovery shortcut.
   };
 
-  /// @brief Serialize the transition with normal display preparation and recovery.
-  using serialize_t = void (*)(const std::function<void()> &);
+  /// @brief Serialize display transitions. Pass true if no session owns the current display mode.
+  using serialize_t = void (*)(const std::function<void(bool)> &);
   /// @brief Write a diagnostic to the existing application log.
   using report_t = void (*)(const char *);
 

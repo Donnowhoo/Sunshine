@@ -181,6 +181,7 @@ namespace display_pair {
       signal_t off {false, L"Local\\Donnowhoo.DualMonitor.PairOff.v1"};  ///< Both panels in standby.
       signal_t on {false, L"Local\\Donnowhoo.DualMonitor.PairOn.v1"};  ///< Wake requested before DDC.
       signal_t ready {true, L"Local\\Donnowhoo.DualMonitor.PhysicalReady.v1"};  ///< Physical desktop verified.
+      signal_t busy {true, L"Local\\Donnowhoo.DualMonitor.PowerBusy.v1"};  ///< BrightControl owns an in-flight whole-pair power command.
       std::atomic<bool> hotkey {};  ///< Availability of the local recovery shortcut.
       std::atomic<const wchar_t *> status {L"Checking monitors."};  ///< Local status, no monitor identifiers.
 
@@ -206,6 +207,7 @@ namespace display_pair {
       serialize_t exclusive;  ///< Serializes with the native display scheduler.
       report_t report;  ///< Sunshine log sink.
       policy_t policy;  ///< Pair switch state.
+      recovery_t recovery;  ///< Bound automatic corrections during device re-enumeration.
       desktop_t desktop;  ///< Windows configuration adapter.
       unsigned attempts {};  ///< Rate limit for repeated driver failures.
       unsigned retries {};  ///< Limit transient enumeration retries.
@@ -229,7 +231,7 @@ namespace display_pair {
       }
 
       /// @brief Reconcile the complete inventory in a serialized display transaction.
-      void reconcile(HWND window) {
+      void reconcile(HWND window, bool command, bool idle) {
         auto map = desktop.read(true);
         const unsigned physical = unsigned(map.find(profile.panels[0].id) != nullptr) + unsigned(map.find(profile.panels[1].id) != nullptr);
         const unsigned dummy = unsigned(map.find(profile.dongles[0]) != nullptr) + unsigned(map.find(profile.dongles[1]) != nullptr);
@@ -239,8 +241,25 @@ namespace display_pair {
           KillTimer(window, reconnect_timer);
         }
         const auto current = map.current(profile);
+        const auto tick = GetTickCount64();
+        const bool visible = std::any_of(map.outputs.begin(), map.outputs.end(), [](const auto &o) {
+          return o.active() != nullptr;
+        });
+        const bool waking = recovery.waking(tick) && !policy.off;
+        const bool drift = idle && waking && current == choice_e::physical && !map.restored(profile);
+        // Do not fight a panel detach before PairOff, nor a transient third
+        // output during wake. Never wait on BrightControl under the scheduler lock.
+        const auto wait = recovery.wait_ms(tick, WaitForSingleObject(busy.handle, 0) == WAIT_OBJECT_0, command, visible, physical != 0 && (current != choice_e::physical || drift));
+        if (wait) {
+          if (current != choice_e::physical) {
+            ResetEvent(ready.handle);
+          }
+          SetTimer(window, debounce_timer, wait, nullptr);
+          return;
+        }
+
         const bool was_dummy = policy.standby;
-        const auto choice = policy.select(physical, dummy, !map.known(profile), current);
+        const auto choice = policy.select(physical, dummy, !map.known(profile), current, !waking);
         if (choice != choice_e::hold && was_dummy != (choice == choice_e::dummy)) {
           // Windows may have already enabled the new pair with default positions.
           restoring = true;
@@ -255,7 +274,9 @@ namespace display_pair {
           status = L"Incomplete or unknown display pair. Keeping current outputs.";
           return;
         }
-        if (current != choice || restoring) {
+        const bool begin_wake = choice == choice_e::physical && (was_dummy || last_pair == choice_e::dummy || command);
+        const bool repair = choice == choice_e::physical && drift;
+        if (current != choice || restoring || repair) {
           const auto now = std::chrono::steady_clock::now();
           if (now - epoch > 12s) {
             epoch = now;
@@ -265,10 +286,15 @@ namespace display_pair {
             status = L"Repeated switch blocked. Check the displays and use Restore physical monitors.";
             return;
           }
-          if (!transition(desktop, map, profile, choice, restoring)) {
+          if (!transition(desktop, map, profile, choice, restoring || repair)) {
             throw std::runtime_error("Display pair validation or activation failed. Check both devices.");
           }
           report(choice == choice_e::physical ? "Physical monitor pair restored." : "Standby monitor pair enabled.");
+        }
+        if (begin_wake) {
+          recovery.wake(GetTickCount64());
+        } else if (choice == choice_e::dummy) {
+          recovery.wake_until = 0;
         }
         if (last_pair != choice) {
           ++generation;
@@ -303,14 +329,16 @@ namespace display_pair {
         }
         hotkey = RegisterHotKey(window, 1, MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, VK_HOME) != FALSE;
         HANDLE events[] {stop.handle, off.handle, on.handle};
+        bool command = false;
         bool refresh = true;
         while (WaitForSingleObject(stop.handle, 0) != WAIT_OBJECT_0) {
           if (refresh) {
             refresh = false;
             try {
-              exclusive([&]() {
-                reconcile(window);
+              exclusive([&](bool idle) {
+                reconcile(window, command, idle);
               });
+              command = false;
               retries = 0;
             } catch (const std::exception &e) {
               ResetEvent(ready.handle);
@@ -340,6 +368,7 @@ namespace display_pair {
               attempts = 0;
             }
             policy.power(wake);
+            command = true;
             retries = 0;
             refresh = true;
           }
