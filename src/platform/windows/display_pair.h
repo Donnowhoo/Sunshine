@@ -7,6 +7,8 @@
 // standard includes
 #include <filesystem>
 #include <functional>
+#include <string>
+#include <vector>
 
 namespace display_pair {
   /// @brief Explicit local tray commands. No network endpoint can enroll or replace a display.
@@ -32,6 +34,8 @@ namespace display_pair {
   void manage(action_e action);
   /// @brief Return true only while a registered pair controller is running.
   bool enabled();
+  /// @brief Check whether a preset on the same two registered standby outputs allows a direct capture reopen.
+  bool can_reopen_standby(const std::vector<std::string> &names);
   /// @brief Revision of the verified monitor pair, even when Windows reuses the same display names.
   unsigned long long capture_generation();
 }  // namespace display_pair

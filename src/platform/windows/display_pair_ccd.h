@@ -163,6 +163,31 @@ namespace display_pair {
       return &m.sourceMode;
     }
 
+    /**
+     * @brief Verify the two previous capture names against the live enrolled standby desktop.
+     * @param p Registration identities copied before the scan.
+     * @param names Previously capturable DXGI outputs, in their original order.
+     * @param lookup Resolve a live CCD source to its GDI name, or an empty string on failure.
+     * @return True only for an intact, extended pair with both names still present.
+     */
+    template<class Lookup>
+    bool standby_capture(const profile_t &p, const std::vector<std::string> &names, Lookup lookup) const {
+      if (names.size() != 2 || names[0].empty() || names[1].empty() || names[0] == names[1] || raw.paths.size() != 2 || !known(p) || current(p) != choice_e::dummy) {
+        return false;
+      }
+      unsigned matched = 0;
+      for (const auto &id : p.dongles) {
+        const auto &r = *find(id)->active();
+        if (!source(r) || !r.targetInfo.targetAvailable || r.targetInfo.rotation != DISPLAYCONFIG_ROTATION_IDENTITY) {
+          return false;
+        }
+        const auto name = lookup(r.sourceInfo);
+        matched |= name == names[0] ? 1u : name == names[1] ? 2u :
+                                                              0u;
+      }
+      return matched == 3;
+    }
+
     /// @brief Detect a known timing mismatch only. Unknown timings must not cause blind writes.
     bool standby_drift(const profile_t &p) const {
       if (current(p) != choice_e::dummy || !known(p)) {

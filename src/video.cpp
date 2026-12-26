@@ -40,6 +40,9 @@ extern "C" {
 #include "video_capture_groups.h"
 
 #ifdef _WIN32
+  #include "display_pair_policy.h"
+  #include "platform/windows/display_pair.h"
+
 extern "C" {
   #include <libavutil/hwcontext_d3d11va.h>
 }
@@ -2024,6 +2027,9 @@ namespace video {
               std::this_thread::sleep_for(20ms);
             }
 
+#ifdef _WIN32
+            bool try_standby = display_pair::enabled();
+#endif
             while (capture_ctx_queue->running()) {
               if (capture_ctxs.empty()) {
                 return;
@@ -2038,6 +2044,30 @@ namespace video {
               // Release the display before reenumerating displays, since some capture backends
               // only support a single display session per device/application.
               disp.reset();
+
+#ifdef _WIN32
+              // A verified two-dongle preset changes geometry but keeps both capture names.
+              // Reopen using live dimensions without creating a temporary D3D device per monitor.
+              if (std::exchange(try_standby, false)) {
+                const auto revision = display_pair::capture_generation();
+                const auto unchanged = [&]() {
+                  return capture_ctx_queue->running() && display_pair::capture_generation() == revision &&
+                         switches.poll(switch_display_event).generation == applied_display_generation;
+                };
+                const auto verify = [&]() {
+                  return display_pair::can_reopen_standby(display_names);
+                };
+                const auto reopen = [&]() {
+                  disp = platf::display(encoder.platform_formats->dev_type, display_names[display_p], span_recovery_config.spanDisplays ? span_recovery_config : capture_ctxs.front().config);
+                  return static_cast<bool>(disp);
+                };
+                if (display_pair::reopen_capture(display_p, display_names.size(), unchanged, verify, reopen)) {
+                  BOOST_LOG(debug) << "Standby preset: reopened capture without probing both outputs"sv;
+                  break;
+                }
+                disp.reset();
+              }
+#endif
 
               // Refresh display names since a display removal might have caused the reinitialization
               refresh_displays(encoder.platform_formats->dev_type, display_names, display_p);

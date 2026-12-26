@@ -5,6 +5,7 @@
 #pragma once
 
 // standard includes
+#include <cstddef>
 #include <cstdint>
 
 namespace display_pair {
@@ -18,6 +19,20 @@ namespace display_pair {
   /// @brief Offer signal-only switching only if both destinations are present and one is verified active.
   constexpr bool direct_power(bool known, unsigned physical, unsigned dummy, choice_e verified) {
     return known && physical == 2 && dummy == 2 && verified != choice_e::hold;
+  }
+
+  /**
+   * @brief Try the existing capture target once before a full DXGI reprobe.
+   * @param index Selected output in the last known capturable pair.
+   * @param count Number of previously capturable outputs.
+   * @param unchanged Check that no monitor request or pair transition intervened.
+   * @param verify Check live standby identities and the preset transaction.
+   * @param open Recreate the capture device and mapping from the live output.
+   * @return False requests normal enumeration, including on a failed or stale reopen.
+   */
+  template<class Unchanged, class Verify, class Open>
+  bool reopen_capture(int index, std::size_t count, Unchanged unchanged, Verify verify, Open open) {
+    return count == 2 && index >= 0 && index < 2 && unchanged() && verify() && unchanged() && open() && unchanged() && verify() && unchanged();
   }
 
   /// @brief Do not change a visible desktop during logon, Explorer replacement or remote use.

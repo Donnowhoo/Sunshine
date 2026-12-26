@@ -210,6 +210,7 @@ namespace display_pair {
       signal_t busy {true, L"Local\\Donnowhoo.DualMonitor.PowerBusy.v1"};  ///< BrightControl owns an in-flight whole-pair power command.
       std::optional<direct_link_t> link;  ///< Open only on the enrolled monitor worker.
       std::atomic<bool> hotkey {};  ///< Availability of the local recovery shortcut.
+      std::atomic_bool standby_ready {};  ///< Last verified desktop, without sharing the worker's optional event handles.
       std::atomic<const wchar_t *> status {L"Checking monitors."};  ///< Local status, no monitor identifiers.
 
       /// @brief Start only after enrollment.
@@ -226,6 +227,16 @@ namespace display_pair {
       ~worker_t() {
         SetEvent(stop.handle);
         thread.join();
+      }
+
+      /// @brief Copy only immutable identities while BrightControl owns a standby change.
+      bool preset_profile(profile_t &copy) const {
+        if (!standby_ready.load() || WaitForSingleObject(busy.handle, 0) != WAIT_OBJECT_0) {
+          return false;
+        }
+        copy.panels = profile.panels;
+        copy.dongles = profile.dongles;
+        return true;
       }
 
     private:
@@ -246,6 +257,7 @@ namespace display_pair {
 
       /// @brief A negative physical acknowledgement never counts as proof of a successful standby.
       void publish_ready(choice_e verified) {
+        standby_ready = link.has_value() && verified == choice_e::dummy;
         if (verified != choice_e::physical) {
           ResetEvent(ready.handle);
         }
@@ -557,6 +569,46 @@ namespace display_pair {
 
   bool enabled() {
     return armed.load();
+  }
+
+  bool can_reopen_standby(const std::vector<std::string> &names) {
+    if (!enabled() || names.size() != 2) {
+      return false;
+    }
+    const auto revision = capture_generation();
+    profile_t enrolled {};
+    {
+      // Never block capture behind a tray confirmation or hold a lock across a driver call.
+      std::unique_lock lock {controller_lock, std::try_to_lock};
+      if (!lock || !worker || !worker->preset_profile(enrolled)) {
+        return false;
+      }
+    }
+    try {
+      const auto live = desktop_t {}.read(false);
+      const bool same = live.standby_capture(enrolled, names, [](const DISPLAYCONFIG_PATH_SOURCE_INFO &source) {
+        DISPLAYCONFIG_SOURCE_DEVICE_NAME device {};
+        device.header = {DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, sizeof(device), source.adapterId, source.id};
+        std::string name;
+        if (DisplayConfigGetDeviceInfo(&device.header) == ERROR_SUCCESS) {
+          // GDI display identifiers are ASCII. Reject partial or unexpected names.
+          for (const auto c : device.viewGdiDeviceName) {
+            if (!c) {
+              return name;
+            }
+            if (c > 127) {
+              break;
+            }
+            name.push_back(static_cast<char>(c));
+          }
+        }
+        return std::string {};
+      });
+      return same && enabled() && capture_generation() == revision;
+    } catch (const std::exception &) {
+      // A topology race must fall through to the normal DXGI probe.
+      return false;
+    }
   }
 
   void shutdown() {

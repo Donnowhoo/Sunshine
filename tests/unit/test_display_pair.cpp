@@ -11,6 +11,69 @@
 
 using namespace display_pair;
 
+TEST(DisplayPair, ReopensOneVerifiedOutputAndSkipsOrdinaryEnumeration) {
+  int scans = 0;
+  int opens = 0;
+  auto verify = [&]() {
+    ++scans;
+    return true;
+  };
+  auto open = [&]() {
+    ++opens;
+    return true;
+  };
+  const auto steady = []() {
+    return true;
+  };
+  for (int i = -1; i <= 2; ++i) {
+    EXPECT_FALSE(reopen_capture(i, 1, steady, verify, open));
+    EXPECT_FALSE(reopen_capture(i, 3, steady, verify, open));
+    EXPECT_EQ(reopen_capture(i, 2, steady, verify, open), i == 0 || i == 1);
+  }
+  EXPECT_EQ(scans, 4);
+  EXPECT_EQ(opens, 2);
+}
+
+TEST(DisplayPair, FallsBackIfSwitchArrivesDuringValidationOrReopen) {
+  for (int change = 0; change < 4; ++change) {
+    int polls = 0;
+    int opens = 0;
+    auto same = [&]() {
+      return polls++ != change;
+    };
+    auto verify = []() {
+      return true;
+    };
+    auto open = [&]() {
+      ++opens;
+      return true;
+    };
+    EXPECT_FALSE(reopen_capture(0, 2, same, verify, open));
+    EXPECT_EQ(opens, change >= 2 ? 1 : 0);
+  }
+}
+
+TEST(DisplayPair, FailedOrUnverifiedPresetReopenUsesFullProbe) {
+  int calls = 0;
+  const auto yes = []() {
+    return true;
+  };
+  auto fail = [&]() {
+    ++calls;
+    return false;
+  };
+  EXPECT_FALSE(reopen_capture(1, 2, yes, fail, fail));
+  EXPECT_EQ(calls, 1);
+  EXPECT_FALSE(reopen_capture(1, 2, yes, yes, fail));
+  EXPECT_EQ(calls, 2);
+  int checks = 0;
+  auto changed = [&]() {
+    return ++checks == 1;
+  };
+  EXPECT_FALSE(reopen_capture(1, 2, yes, changed, yes));
+  EXPECT_EQ(checks, 2);
+}
+
 TEST(DisplayPair, OnlySwitchCompletePairs) {
   policy_t p;
   EXPECT_EQ(p.select(2, 2, false), choice_e::physical);
@@ -268,6 +331,60 @@ TEST(DisplayPair, RegisterOnlyTwoAdditionalTargets) {
   EXPECT_FALSE(map.known(p));
   p.dongles[1] = p.panels[0].id;
   EXPECT_FALSE(p.valid());
+}
+
+TEST(DisplayPair, StandbyReopenRequiresBothCaptureNamesAndTargets) {
+  auto p = simulated(false, false).snapshot();
+  ASSERT_TRUE(simulated(false, true).enroll(p));
+  auto map = simulated(true, false);
+  auto lookup = [](const auto &s) {
+    return s.id == 0 ? "DISPLAY1" : "DISPLAY2";
+  };
+  const std::vector<std::string> names {"DISPLAY1", "DISPLAY2"};
+  EXPECT_TRUE(map.standby_capture(p, names, lookup));
+  map.raw.modes[0].sourceMode.width = 2048;
+  map.raw.modes[0].sourceMode.height = 1536;
+  map.raw.modes[1].sourceMode.position.x = 2048;
+  EXPECT_TRUE(map.standby_capture(p, {"DISPLAY2", "DISPLAY1"}, lookup));
+  EXPECT_FALSE(map.standby_capture(p, {"DISPLAY1"}, lookup));
+  EXPECT_FALSE(map.standby_capture(p, {"DISPLAY1", "DISPLAY1"}, lookup));
+  EXPECT_FALSE(map.standby_capture(p, {"", "DISPLAY2"}, lookup));
+  EXPECT_FALSE(map.standby_capture(p, {"DISPLAY1", "DISPLAY3"}, lookup));
+  EXPECT_FALSE(map.standby_capture(p, names, [](const auto &) {
+    return "DISPLAY1";
+  }));
+  EXPECT_FALSE(simulated(false, false).standby_capture(p, names, lookup));
+  map.raw.paths.push_back(*fake_output(0, true).active());
+  EXPECT_FALSE(map.standby_capture(p, names, lookup));
+}
+
+TEST(DisplayPair, StandbyReopenRejectsIncompleteOrChangedRoutes) {
+  auto p = simulated(false, false).snapshot();
+  ASSERT_TRUE(simulated(false, true).enroll(p));
+  const auto valid = [&](auto map) {
+    return map.standby_capture(p, {"A", "B"}, [](const auto &s) {
+      return s.id ? "B" : "A";
+    });
+  };
+  auto map = simulated(true, false);
+  ASSERT_TRUE(valid(map));
+  map.outputs[1].id[0] = L'X';
+  EXPECT_FALSE(valid(map));
+  map = simulated(true, false);
+  map.outputs[1].routes[1].sourceInfo.id = 0;
+  EXPECT_FALSE(valid(map));
+  map = simulated(true, false);
+  map.outputs[1].routes[1].targetInfo.targetAvailable = FALSE;
+  EXPECT_FALSE(valid(map));
+  map = simulated(true, false);
+  map.outputs[1].routes[1].targetInfo.rotation = DISPLAYCONFIG_ROTATION_ROTATE90;
+  EXPECT_FALSE(valid(map));
+  map = simulated(true, false);
+  map.raw.modes[1].sourceMode.width = 0;
+  EXPECT_FALSE(valid(map));
+  map = simulated(true, false);
+  map.outputs[0].routes[0].targetInfo.adapterId.LowPart = 1;
+  EXPECT_FALSE(valid(map));
 }
 
 TEST(DisplayPair, FallbackResolutionAndExactPhysicalTiming) {
