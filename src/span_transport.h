@@ -77,23 +77,26 @@ namespace span_transport {
   }
 
   /**
-   * @brief Spread large desktop updates over at most a quarter frame, capped at four milliseconds.
+   * @brief Spread large desktop updates over at most four milliseconds, or six during brief automatic repair.
    * @param sessions Number of streams on the shared sender.
    * @param kbps Current video budget in kilobits per second.
    * @param fps Requested frames per second.
    * @param bytes Wire packet size in bytes.
    * @param packets Total packet count including repair packets in all blocks.
+   * @param recovering Temporarily smooth large bursts following a distinct lost frame.
    * @return An empty plan for small updates or a shared sender. The first batch never waits.
    */
-  inline pacing_t single_pacing(unsigned sessions, int kbps, int fps, std::size_t bytes, std::size_t packets) {
+  inline pacing_t single_pacing(unsigned sessions, int kbps, int fps, std::size_t bytes, std::size_t packets, bool recovering = false) {
     auto plan = pacing(true, sessions, kbps, fps, bytes);
     if (!plan.batch || packets <= plan.batch || packets > 4096) {
       return {};
     }
     // Limit the number of timer wakeups. Compress the entire schedule for
     // keyframes instead of sending the remaining repair packets all at once.
-    plan.limit = std::chrono::nanoseconds {std::min(4000000, 250000000 / fps)};
-    plan.batch = std::max(plan.batch, std::min<std::size_t>(24, (packets + 7) / 8));
+    const bool spread = recovering && packets >= 32;
+    const std::size_t groups = spread ? 12 : 8;
+    plan.limit = std::chrono::nanoseconds {spread ? std::min(6000000, 375000000 / fps) : std::min(4000000, 250000000 / fps)};
+    plan.batch = std::max(plan.batch, std::min<std::size_t>(24, (packets + groups - 1) / groups));
     plan.per_packet = std::min(plan.per_packet, plan.limit / static_cast<std::int64_t>(packets));
     return plan;
   }
@@ -103,10 +106,18 @@ namespace span_transport {
    */
   struct feedback_t {
     bool adaptive {};  ///< Only an explicit automatic client may change the encoder bitrate.
+
+    /// @brief Consume at most one slot per encoded frame without blocking the control channel.
+    bool take_recovery_frame() {
+      auto left = recovery_frames.load(std::memory_order_relaxed);
+      return left && recovery_frames.compare_exchange_strong(left, left - 1, std::memory_order_relaxed);
+    }
+
     unsigned reports {};  ///< Frame repair reports processed by this session's control thread.
     unsigned invalidations {};  ///< Recovery requests including repeated ranges, never used as a loss estimate.
     unsigned incomplete {};  ///< Number of distinct unrecoverable frames in session diagnostics.
     std::atomic_uint losses {};  ///< Distinct frames with too few received shards for repair.
+    std::atomic_uint recovery_frames {};  ///< Short recovery budget, spent by the single video sender.
     std::atomic_int video_kbps {};  ///< Last accepted adaptive setting, or zero before reconfiguration.
     std::uint32_t last_frame {};  ///< Latest counted loss, owned by the control thread.
     bool initialized {};  ///< Whether a frame number has been observed.
@@ -140,6 +151,7 @@ namespace span_transport {
       last_frame = frame;
       ++incomplete;
       if (adaptive) {
+        recovery_frames.store(8, std::memory_order_relaxed);
         losses.fetch_add(1, std::memory_order_relaxed);
       }
       return true;

@@ -1510,6 +1510,7 @@ namespace nvhttp {
     tree.put("root.<xmlattr>.status_code", 200);
     if (launch_session->desktop_pointer_v1) {
       tree.put("root.SunshineDesktopPointer", 1);
+      tree.put("root.SunshineDesktopRelative", 1);
     }
     tree.put(
       "root.sessionUrl0",
@@ -1633,6 +1634,7 @@ namespace nvhttp {
     tree.put("root.<xmlattr>.status_code", 200);
     if (launch_session->desktop_pointer_v1) {
       tree.put("root.SunshineDesktopPointer", 1);
+      tree.put("root.SunshineDesktopRelative", 1);
     }
     tree.put(
       "root.sessionUrl0",

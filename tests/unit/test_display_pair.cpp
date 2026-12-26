@@ -11,6 +11,48 @@
 
 using namespace display_pair;
 
+TEST(DisplayPair, OnlyVerifiedSingleNamedDuplicationSkipsTemporaryDevice) {
+  for (unsigned mask = 0; mask < 16; ++mask) {
+    EXPECT_EQ(reuse_target(mask & 1, mask & 2, mask & 4, mask & 8), mask == 15);
+  }
+}
+
+TEST(DisplayPair, PresetWaitEndsBeforeConfirmationOrOnStaleCapture) {
+  for (int clear_at : {0, 1, 310, 742, 850, 15000}) {
+    int clock = 0;
+    const bool ok = settle_preset([]() {
+      return true;
+    },
+                                  [&]() {
+                                    return clock < clear_at;
+                                  },
+                                  [&]() {
+                                    return clock;
+                                  },
+                                  [&](int delay) {
+                                    clock += delay;
+                                  });
+    EXPECT_EQ(ok, clear_at <= 850);
+    EXPECT_TRUE(clock <= 850);
+    EXPECT_TRUE(clock <= clear_at + 19);
+    EXPECT_TRUE(clear_at || !clock);
+  }
+  int clock = 0;
+  EXPECT_FALSE(settle_preset([&]() {
+    return clock < 40;
+  },
+                             []() {
+                               return true;
+                             },
+                             [&]() {
+                               return clock;
+                             },
+                             [&](int delay) {
+                               clock += delay;
+                             }));
+  EXPECT_EQ(clock, 40);
+}
+
 TEST(DisplayPair, ReopensOneVerifiedOutputAndSkipsOrdinaryEnumeration) {
   int scans = 0;
   int opens = 0;

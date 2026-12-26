@@ -85,6 +85,41 @@ TEST(SpanTransport, SinglePacingBoundsWaitAtHighRefreshAndMultipleBlocks) {
   }
 }
 
+TEST(SpanTransport, RecoveryExpiresAndNeverTaxesManualOrRepairedTraffic) {
+  span_transport::feedback_t auto_mode;
+  span_transport::feedback_t manual;
+  auto_mode.adaptive = true;
+  EXPECT_FALSE(auto_mode.report(repair_report(28, 8)));
+  EXPECT_FALSE(auto_mode.take_recovery_frame());
+  EXPECT_TRUE(manual.report(repair_report(29, 7)));
+  EXPECT_FALSE(manual.take_recovery_frame());
+  EXPECT_TRUE(auto_mode.report(repair_report(29, 7)));
+  for (int i = 0; i < 8; ++i) {
+    EXPECT_TRUE(auto_mode.take_recovery_frame());
+    EXPECT_FALSE(auto_mode.report(repair_report(29, 7)));
+  }
+  EXPECT_FALSE(auto_mode.take_recovery_frame());
+  EXPECT_EQ(auto_mode.losses.load(), 1U);
+}
+
+TEST(SpanTransport, SpreadsOnlyHeavyRepairBurstsAndLeavesFirstSendImmediate) {
+  using span_transport::single_pacing;
+  const auto normal = single_pacing(1, 41388, 60, 1408, 106);
+  const auto repair = single_pacing(1, 41388, 60, 1408, 106, true);
+  EXPECT_EQ(repair.batch, 9U);
+  EXPECT_TRUE(repair.batch < normal.batch);
+  EXPECT_EQ(repair.offset(0).count(), 0);
+  EXPECT_EQ(single_pacing(2, 41388, 60, 1408, 106, true).batch, 0U);
+  EXPECT_EQ(single_pacing(1, 41388, 60, 1408, 31, true).batch, single_pacing(1, 41388, 60, 1408, 31).batch);
+  for (int fps : {30, 60, 120, 144, 240}) {
+    for (std::size_t n = 32; n <= 1020; ++n) {
+      const auto plan = single_pacing(1, 41388, fps, 1408, n, true);
+      EXPECT_TRUE(plan.offset(n).count() <= 6000000);
+      EXPECT_TRUE(plan.offset(n).count() <= 375000000 / fps);
+    }
+  }
+}
+
 TEST(SpanTransport, RejectsInvalidPacingInputs) {
   EXPECT_EQ(span_transport::pacing(true, 1, 76652, 0, 1008).batch, 0U);
   EXPECT_EQ(span_transport::pacing(true, 1, -1, 144, 1008).batch, 0U);

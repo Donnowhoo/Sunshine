@@ -52,6 +52,23 @@ TEST(DesktopPointer, ValidatesEveryBoundaryBeforeReadingMotion) {
   EXPECT_EQ(parse(bytes), kind_e::invalid);
 }
 
+TEST(DesktopPointer, PreservesSignedRelativeExtremesAndExactLength) {
+  using namespace desktop_pointer;
+  std::vector<std::uint8_t> bytes {0, 0, 0, 8, 0x34, 0x50, 0x54, 0x44, 0x80, 0, 0x7f, 0xff};
+  EXPECT_EQ(parse(bytes), kind_e::relative);
+  bytes[3] = 7;
+  EXPECT_EQ(parse(bytes), kind_e::invalid);
+  bytes.pop_back();
+  EXPECT_EQ(parse(bytes), kind_e::invalid);
+  bytes.resize(18);
+  bytes[3] = 14;
+  EXPECT_EQ(parse(bytes), kind_e::invalid);
+  state_t stream;
+  stream.relative_timing.add(45, 7, 0);
+  EXPECT_EQ(stream.timing.count, 0U);
+  EXPECT_EQ(stream.relative_timing.waiting, 45U);
+}
+
 TEST(DesktopPointer, CountsHostQueueAndDispatchIndependently) {
   desktop_pointer::window_t timing;
   for (int i = 0; i < 100000; ++i) {

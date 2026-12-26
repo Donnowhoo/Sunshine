@@ -25,6 +25,7 @@ namespace desktop_pointer {
     local = 0x44545031,  ///< Client draws the cursor.
     hover = 0x44545032,  ///< Replaceable absolute position.
     exact = 0x44545033,  ///< Drag or boundary position, never merge.
+    relative = 0x44545034,  ///< Ordered relative displacement on an explicitly acknowledged desktop.
     invalid = 0xffffffff  ///< Malformed extension, never dispatch.
   };
 
@@ -39,6 +40,9 @@ namespace desktop_pointer {
     }
     if (bytes.size() == 8 && (bytes[4] == 0x30 || bytes[4] == 0x31)) {
       return bytes[4] == 0x30 ? remote : local;
+    }
+    if (bytes.size() == 12 && bytes[4] == 0x34) {
+      return relative;
     }
     if (bytes.size() != 18 || (bytes[4] != 0x32 && bytes[4] != 0x33) || bytes[12] || bytes[13]) {
       return invalid;
@@ -76,7 +80,9 @@ namespace desktop_pointer {
   /** @brief Each Windows transport owns its capture flag independently of display switches. */
   struct state_t {
     std::atomic<bool> visible {true};  ///< Read by this connection's capture thread.
-    window_t timing {};  ///< Current statistics, owned by the input task.
+    window_t timing {};  ///< Absolute statistics, owned by the input task.
+    window_t relative_timing {};  ///< Never mix relative samples with absolute positions.
+    std::chrono::steady_clock::time_point next_relative {std::chrono::steady_clock::now() + std::chrono::seconds(10)};  ///< Relative reporting boundary.
     std::chrono::steady_clock::time_point next {std::chrono::steady_clock::now() + std::chrono::seconds(10)};  ///< Next active reporting boundary.
   };
 }  // namespace desktop_pointer

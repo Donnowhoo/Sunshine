@@ -1850,7 +1850,8 @@ namespace stream {
             for (auto block = fec_blocks_begin; block != fec_blocks_end; ++block) {
               packets += span_transport::wire_packets((block->size() + blocksize - 1) / blocksize, fecPercentage, session->config.minRequiredFecPackets);
             }
-            pace = span_transport::single_pacing(sessions, bitrate, monitor.framerate, bytes, packets);
+            const bool recovering = monitor.desktopPointer && monitor.spanFeedback->take_recovery_frame();
+            pace = span_transport::single_pacing(sessions, bitrate, monitor.framerate, bytes, packets, recovering);
           }
         }
         if (pace.batch) {

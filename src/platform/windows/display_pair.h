@@ -36,6 +36,8 @@ namespace display_pair {
   bool enabled();
   /// @brief Check whether a preset on the same two registered standby outputs allows a direct capture reopen.
   bool can_reopen_standby(const std::vector<std::string> &names);
+  /// @brief Wait only for a current BrightControl write on an already enrolled pair.
+  bool settle_standby(const std::function<bool()> &live);
   /// @brief Revision of the verified monitor pair, even when Windows reuses the same display names.
   unsigned long long capture_generation();
 }  // namespace display_pair

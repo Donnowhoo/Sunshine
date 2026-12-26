@@ -571,6 +571,26 @@ namespace display_pair {
     return armed.load();
   }
 
+  bool settle_standby(const std::function<bool()> &live) {
+    // Opening the event never creates it or changes BrightControl's state.
+    const auto applying = OpenEventW(SYNCHRONIZE, FALSE, L"Local\\Donnowhoo.DualMonitor.PresetApplying.v1");
+    if (!applying) {
+      return true;
+    }
+    const std::unique_ptr<void, decltype(&CloseHandle)> close {applying, &CloseHandle};
+    const auto begin = std::chrono::steady_clock::now();
+    const auto active = [applying]() {
+      return WaitForSingleObject(applying, 0) == WAIT_OBJECT_0;
+    };
+    const auto elapsed = [begin]() {
+      return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - begin).count();
+    };
+    const auto pause = [](auto delay) {
+      std::this_thread::sleep_for(std::chrono::milliseconds {delay});
+    };
+    return settle_preset(live, active, elapsed, pause);
+  }
+
   bool can_reopen_standby(const std::vector<std::string> &names) {
     if (!enabled() || names.size() != 2) {
       return false;

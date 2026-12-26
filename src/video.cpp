@@ -2059,7 +2059,20 @@ namespace video {
                   return display_pair::can_reopen_standby(display_names);
                 };
                 const auto reopen = [&]() {
-                  disp = platf::display(encoder.platform_formats->dev_type, display_names[display_p], span_recovery_config.spanDisplays ? span_recovery_config : capture_ctxs.front().config);
+                  auto cfg = span_recovery_config.spanDisplays ? span_recovery_config : capture_ctxs.front().config;
+                  if (!cfg.spanDisplays && cfg.desktopPointer) {
+                    const auto started = std::chrono::steady_clock::now();
+                    const bool settled = display_pair::settle_standby([&]() {
+                      return unchanged() && capture_ctxs.front().images->running();
+                    });
+                    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started);
+                    BOOST_LOG(debug) << "Standby preset: settleMs="sv << elapsed.count() << " ready="sv << settled;
+                    if (!settled || !unchanged() || !verify() || !unchanged()) {
+                      return false;
+                    }
+                    cfg.verifiedStandby = true;
+                  }
+                  disp = platf::display(encoder.platform_formats->dev_type, display_names[display_p], cfg);
                   return static_cast<bool>(disp);
                 };
                 if (display_pair::reopen_capture(display_p, display_names.size(), unchanged, verify, reopen)) {

@@ -2283,26 +2283,35 @@ namespace input {
     // Send the batched input to the OS
     switch (util::endian::little(payload->magic)) {
       case MOUSE_MOVE_REL_MAGIC_GEN5:
-        passthrough(input, (PNV_REL_MOUSE_MOVE_PACKET) payload);
-        break;
       case MOUSE_MOVE_ABS_MAGIC:
-        if (entry.pointer) {
-          const auto begin = std::chrono::steady_clock::now();
-          passthrough(input, (PNV_ABS_MOUSE_MOVE_PACKET) payload);
-          const auto end = std::chrono::steady_clock::now();
-          auto &timing = entry.pointer->timing;
-          timing.add(std::chrono::duration_cast<std::chrono::microseconds>(begin - entry.received).count(), std::chrono::duration_cast<std::chrono::microseconds>(end - begin).count(), entry.skipped);
-          if (end >= entry.pointer->next) {
-            BOOST_LOG(info) << "Desktop pointer host: samples="sv << timing.count << " merged="sv << timing.merged
-                            << " queueAvgUs="sv << timing.waiting / timing.count << " queueMaxUs="sv << timing.peak
-                            << " overFrame="sv << timing.slow << " dispatchMaxUs="sv << timing.backend;
-            timing = {};
-            entry.pointer->next = end + 10s;
+        {
+          const bool relative = util::endian::little(payload->magic) == MOUSE_MOVE_REL_MAGIC_GEN5;
+          const auto deliver = [&]() {
+            if (relative) {
+              passthrough(input, (PNV_REL_MOUSE_MOVE_PACKET) payload);
+            } else {
+              passthrough(input, (PNV_ABS_MOUSE_MOVE_PACKET) payload);
+            }
+          };
+          if (entry.pointer) {
+            const auto begin = std::chrono::steady_clock::now();
+            deliver();
+            const auto end = std::chrono::steady_clock::now();
+            auto &timing = relative ? entry.pointer->relative_timing : entry.pointer->timing;
+            auto &deadline = relative ? entry.pointer->next_relative : entry.pointer->next;
+            timing.add(std::chrono::duration_cast<std::chrono::microseconds>(begin - entry.received).count(), std::chrono::duration_cast<std::chrono::microseconds>(end - begin).count(), entry.skipped);
+            if (end >= deadline) {
+              BOOST_LOG(info) << "Desktop pointer host: samples="sv << timing.count << " merged="sv << timing.merged
+                              << " queueAvgUs="sv << timing.waiting / timing.count << " queueMaxUs="sv << timing.peak
+                              << " overFrame="sv << timing.slow << " dispatchMaxUs="sv << timing.backend << " relative="sv << relative;
+              timing = {};
+              deadline = end + 10s;
+            }
+          } else {
+            deliver();
           }
-        } else {
-          passthrough(input, (PNV_ABS_MOUSE_MOVE_PACKET) payload);
+          break;
         }
-        break;
       case MOUSE_BUTTON_DOWN_EVENT_MAGIC_GEN5:
       case MOUSE_BUTTON_UP_EVENT_MAGIC_GEN5:
         passthrough(input, (PNV_MOUSE_BUTTON_PACKET) payload);
@@ -2381,10 +2390,10 @@ namespace input {
       }
       return;
     }
-    const bool motion = kind == kind_e::hover || kind == kind_e::exact;
+    const bool motion = kind == kind_e::hover || kind == kind_e::exact || kind == kind_e::relative;
     if (motion) {
-      static_assert(sizeof(NV_ABS_MOUSE_MOVE_PACKET) == 18);
-      const auto magic = util::endian::little<std::uint32_t>(MOUSE_MOVE_ABS_MAGIC);
+      static_assert(sizeof(NV_ABS_MOUSE_MOVE_PACKET) == 18 && sizeof(NV_REL_MOUSE_MOVE_PACKET) == 12);
+      const auto magic = util::endian::little<std::uint32_t>(kind == kind_e::relative ? MOUSE_MOVE_REL_MAGIC_GEN5 : MOUSE_MOVE_ABS_MAGIC);
       std::memcpy(input_data.data() + sizeof(std::uint32_t), &magic, sizeof(magic));
     }
     NV_INPUT_HEADER header {};

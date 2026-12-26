@@ -50,6 +50,7 @@ using D3DKMT_GPU_PREFERENCE_QUERY_STATE = _D3DKMT_GPU_PREFERENCE_QUERY_STATE;  /
 #include "misc.h"
 #include "src/config.h"
 #include "src/display_device.h"
+#include "src/display_pair_policy.h"
 #include "src/globals.h"
 #include "src/logging.h"
 #include "src/platform/common.h"
@@ -533,7 +534,11 @@ namespace platf::dxgi {
             continue;
           }
 
-          if (desc.AttachedToDesktop && test_dxgi_duplication(adapter_tmp, output_tmp, false)) {
+          // A fresh D3D device and a throwaway DuplicateOutput can straddle a DPI change.
+          // Use the real capture device once on verified standby. Its initialization still
+          // checks access and a failure falls through to regular enumeration.
+          const bool direct = display_pair::reuse_target(config.verifiedStandby, !config.spanDisplays, !output_name.empty(), config::video.capture == "ddx" || config::video.capture.empty());
+          if (desc.AttachedToDesktop && (direct || test_dxgi_duplication(adapter_tmp, output_tmp, false))) {
             output = std::move(output_tmp);
 
             offset_x = desc.DesktopCoordinates.left;
@@ -1168,6 +1173,9 @@ namespace platf {
       }
     }
 
+    if (config.verifiedStandby && (config::video.capture == "ddx" || config::video.capture.empty())) {
+      return nullptr;
+    }
     if (config::video.capture == "wgc" || config::video.capture.empty()) {
       if (hwdevice_type == mem_type_e::dxgi) {
         auto disp = std::make_shared<dxgi::display_wgc_vram_t>();

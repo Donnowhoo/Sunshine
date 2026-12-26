@@ -35,6 +35,34 @@ namespace display_pair {
     return count == 2 && index >= 0 && index < 2 && unchanged() && verify() && unchanged() && open() && unchanged() && verify() && unchanged();
   }
 
+  /**
+   * @brief Coalesce only the active write phase, never the user's confirmation interval.
+   * @param live Whether this capture and its display request are still current.
+   * @param applying True while the optional scoped event is signalled.
+   * @param elapsed Elapsed milliseconds on a monotonic clock.
+   * @param pause Sleep a short slice outside the display and input locks.
+   * @return True after the event clears, false on a timeout or stale capture.
+   */
+  template<class Live, class Applying, class Elapsed, class Pause>
+  bool settle_preset(Live live, Applying applying, Elapsed elapsed, Pause pause) {
+    while (live()) {
+      if (!applying()) {
+        return true;
+      }
+      const auto ms = elapsed();
+      if (ms >= 850) {
+        return false;
+      }
+      pause(ms > 830 ? 850 - ms : 20);
+    }
+    return false;
+  }
+
+  /// @brief Use the real duplication device as the probe only for an exact registered target.
+  constexpr bool reuse_target(bool verified, bool single, bool named, bool duplication) {
+    return verified && single && named && duplication;
+  }
+
   /// @brief Do not change a visible desktop during logon, Explorer replacement or remote use.
   struct desktop_guard_t {
     std::uint32_t shell {};  ///< Last observed desktop shell process.

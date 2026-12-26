@@ -67,6 +67,7 @@ namespace video {
     std::string spanClientLayout {};  ///< Client monitor layout for a spanned capture, as produced by platf::span_layout_to_string().
     std::shared_ptr<desktop_pointer::state_t> desktopPointer {};  ///< Optional session-local mouse overlay and input metrics.
     std::shared_ptr<span_transport::feedback_t> spanFeedback {};  ///< Feedback shared only within this stream.
+    bool verifiedStandby {};  ///< Internal one-shot reopen of a matched standby target, never a wire parameter.
   };
 
   /**
