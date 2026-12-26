@@ -16,6 +16,7 @@
 #include <vector>
 
 // local includes
+#include "desktop_pointer.h"
 #include "input.h"
 #include "platform/common.h"
 #include "span_transport.h"
@@ -64,6 +65,7 @@ namespace video {
     int enableIntraRefresh;  ///< Intra refresh setting: 0 = disabled, 1 = enabled.
     int spanDisplays = 0;  ///< Spanned capture: 0 = capture one display, 1 = combine all displays of one GPU into one image.
     std::string spanClientLayout {};  ///< Client monitor layout for a spanned capture, as produced by platf::span_layout_to_string().
+    std::shared_ptr<desktop_pointer::state_t> desktopPointer {};  ///< Optional session-local mouse overlay and input metrics.
     std::shared_ptr<span_transport::feedback_t> spanFeedback {};  ///< Feedback shared only within this stream.
   };
 

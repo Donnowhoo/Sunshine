@@ -14,6 +14,7 @@
 #include <vector>
 
 // local includes
+#include "desktop_pointer.h"
 #include "platform/common.h"
 #include "thread_safe.h"
 
@@ -54,7 +55,7 @@ namespace input {
   /**
    * @brief Queue a raw input message for platform passthrough.
    */
-  void passthrough(const std::shared_ptr<input_t> &input, std::vector<std::uint8_t> &&input_data, const safe::mail_t &source = {});
+  void passthrough(const std::shared_ptr<input_t> &input, std::vector<std::uint8_t> &&input_data, const safe::mail_t &source = {}, const std::shared_ptr<desktop_pointer::state_t> &pointer = {});
 
   /**
    * @brief Initialize global input resources and platform backends.

@@ -340,7 +340,17 @@ namespace input {
 
     std::size_t active_connections = 0;  ///< Transports sharing this client, guarded by the retained input mutex.
     safe::mail_t active_mail;  ///< Current transport, changed under both the retained input and queue locks.
-    std::list<std::vector<uint8_t>> input_queue;  ///< Validated input packets waiting for processing.
+
+    /** @brief A queued packet with optional session-local timing for physical desktop motion. */
+    struct queued_t {
+      std::vector<std::uint8_t> bytes;  ///< Validated packet.
+      std::shared_ptr<desktop_pointer::state_t> pointer {};  ///< Null for all legacy packets.
+      std::chrono::steady_clock::time_point received {};  ///< Enqueue time of the newest sample.
+      std::uint64_t skipped {};  ///< Number of replaced hover positions.
+      bool hover {};  ///< Whether an immediately following hover can replace this packet.
+    };
+
+    std::list<queued_t> input_queue;  ///< Validated input packets waiting for processing.
     std::mutex input_queue_lock;  ///< Input queue lock.
     std::size_t pending_resets = 0;  ///< Disconnects queued ahead of the next stream's packets, guarded by input_queue_lock.
     bool input_task_scheduled {};  ///< Whether one worker task owns packet dispatch for this stream; guarded by input_queue_lock.
@@ -2222,7 +2232,7 @@ namespace input {
    */
   bool passthrough_next_message(std::shared_ptr<input_t> &input) {
     // 'entry' backs the 'payload' pointer, so they must remain in scope together
-    std::vector<uint8_t> entry;
+    input_t::queued_t entry;
     PNV_INPUT_HEADER payload;
 
     // Lock the input queue while batching, but release it before sending
@@ -2236,15 +2246,14 @@ namespace input {
       }
 
       // Pop off the first entry, which we will send
-      entry = input->input_queue.front();
-      payload = (PNV_INPUT_HEADER) entry.data();
+      entry = std::move(input->input_queue.front());
+      payload = (PNV_INPUT_HEADER) entry.bytes.data();
       input->input_queue.pop_front();
 
       // Try to batch with remaining items on the queue
       auto i = input->input_queue.begin();
-      while (i != input->input_queue.end()) {
-        auto batchable_entry = *i;
-        auto batchable_payload = (PNV_INPUT_HEADER) batchable_entry.data();
+      while (!entry.pointer && i != input->input_queue.end() && !i->pointer) {
+        auto batchable_payload = (PNV_INPUT_HEADER) i->bytes.data();
 
         auto batch_result = batch(payload, batchable_payload);
         if (batch_result == batch_result_e::terminate_batch) {
@@ -2260,8 +2269,10 @@ namespace input {
       }
     }
 
-    // Print the final input packet
-    input::print(payload);
+    // Desktop movement logs contain only periodic timing summaries.
+    if (!entry.pointer) {
+      input::print(payload);
+    }
 
 #ifdef SUNSHINE_TESTS
     if (const auto &hook = input_packet_hook(); hook) {
@@ -2275,7 +2286,22 @@ namespace input {
         passthrough(input, (PNV_REL_MOUSE_MOVE_PACKET) payload);
         break;
       case MOUSE_MOVE_ABS_MAGIC:
-        passthrough(input, (PNV_ABS_MOUSE_MOVE_PACKET) payload);
+        if (entry.pointer) {
+          const auto begin = std::chrono::steady_clock::now();
+          passthrough(input, (PNV_ABS_MOUSE_MOVE_PACKET) payload);
+          const auto end = std::chrono::steady_clock::now();
+          auto &timing = entry.pointer->timing;
+          timing.add(std::chrono::duration_cast<std::chrono::microseconds>(begin - entry.received).count(), std::chrono::duration_cast<std::chrono::microseconds>(end - begin).count(), entry.skipped);
+          if (end >= entry.pointer->next) {
+            BOOST_LOG(info) << "Desktop pointer host: samples="sv << timing.count << " merged="sv << timing.merged
+                            << " queueAvgUs="sv << timing.waiting / timing.count << " queueMaxUs="sv << timing.peak
+                            << " overFrame="sv << timing.slow << " dispatchMaxUs="sv << timing.backend;
+            timing = {};
+            entry.pointer->next = end + 10s;
+          }
+        } else {
+          passthrough(input, (PNV_ABS_MOUSE_MOVE_PACKET) payload);
+        }
         break;
       case MOUSE_BUTTON_DOWN_EVENT_MAGIC_GEN5:
       case MOUSE_BUTTON_UP_EVENT_MAGIC_GEN5:
@@ -2340,8 +2366,27 @@ namespace input {
    * @param input The input context pointer.
    * @param input_data The input message.
    * @param source Mailbox identifying the sending transport.
+   * @param pointer Optional negotiated Windows desktop pointer state for this transport.
    */
-  void passthrough(const std::shared_ptr<input_t> &input, std::vector<std::uint8_t> &&input_data, const safe::mail_t &source) {
+  void passthrough(const std::shared_ptr<input_t> &input, std::vector<std::uint8_t> &&input_data, const safe::mail_t &source, const std::shared_ptr<desktop_pointer::state_t> &pointer) {
+    using desktop_pointer::kind_e;
+    const auto kind = pointer ? desktop_pointer::parse(input_data) : kind_e::legacy;
+    if (kind == kind_e::invalid) {
+      return;
+    }
+    if (kind == kind_e::local || kind == kind_e::remote) {
+      std::lock_guard lock {input->input_queue_lock};
+      if (source && source == input->active_mail) {
+        pointer->visible.store(kind == kind_e::remote);
+      }
+      return;
+    }
+    const bool motion = kind == kind_e::hover || kind == kind_e::exact;
+    if (motion) {
+      static_assert(sizeof(NV_ABS_MOUSE_MOVE_PACKET) == 18);
+      const auto magic = util::endian::little<std::uint32_t>(MOUSE_MOVE_ABS_MAGIC);
+      std::memcpy(input_data.data() + sizeof(std::uint32_t), &magic, sizeof(magic));
+    }
     NV_INPUT_HEADER header {};
     if (!validate_input_packet(input_data, &header)) {
       if (input_data.size() >= sizeof(header)) {
@@ -2361,7 +2406,21 @@ namespace input {
       // An older transport can still deliver packets until its timeout expires.
       return;
     }
-    input->input_queue.push_back(std::move(input_data));
+    input_t::queued_t packet {std::move(input_data)};
+    if (motion) {
+      packet.pointer = pointer;
+      packet.received = std::chrono::steady_clock::now();
+      packet.hover = kind == kind_e::hover;
+      if (packet.hover && !input->input_queue.empty()) {
+        auto &tail = input->input_queue.back();
+        if (tail.hover && tail.pointer == pointer && std::equal(packet.bytes.begin() + 14, packet.bytes.end(), tail.bytes.begin() + 14)) {
+          packet.skipped = tail.skipped + 1;
+          tail = std::move(packet);
+          return;
+        }
+      }
+    }
+    input->input_queue.push_back(std::move(packet));
     if (!input->input_task_scheduled) {
       input->input_task_scheduled = true;
       schedule_input_packet_task(input);

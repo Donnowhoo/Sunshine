@@ -26,6 +26,7 @@
 
 // local includes
 #include "config.h"
+#include "desktop_pointer.h"
 #include "display_device.h"
 #include "file_handler.h"
 #include "globals.h"
@@ -530,6 +531,9 @@ namespace nvhttp {
     launch_session->span_client_layout = get_arg(args, "sunshineSpanLayout", "");
     const auto single_mode = get_arg(args, "sunshineSinglePacing", "");
     launch_session->single_pacing = span_transport::single_requested(launch_session->span_displays, single_mode);
+#ifdef _WIN32
+    launch_session->desktop_pointer_v1 = desktop_pointer::requested(launch_session->single_pacing, get_arg(args, "sunshineDesktopPointer", ""));
+#endif
     launch_session->span_adaptive = launch_session->span_displays ?
                                       get_arg(args, "sunshineSpanAdaptive", "0") == "1" :
                                       launch_session->single_pacing && single_mode == "auto";
@@ -1504,6 +1508,9 @@ namespace nvhttp {
     }
 
     tree.put("root.<xmlattr>.status_code", 200);
+    if (launch_session->desktop_pointer_v1) {
+      tree.put("root.SunshineDesktopPointer", 1);
+    }
     tree.put(
       "root.sessionUrl0",
       std::format(
@@ -1624,6 +1631,9 @@ namespace nvhttp {
     }
 
     tree.put("root.<xmlattr>.status_code", 200);
+    if (launch_session->desktop_pointer_v1) {
+      tree.put("root.SunshineDesktopPointer", 1);
+    }
     tree.put(
       "root.sessionUrl0",
       std::format(

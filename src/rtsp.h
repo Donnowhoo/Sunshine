@@ -107,6 +107,7 @@ namespace rtsp_stream {
     bool enable_hdr;  ///< Whether HDR streaming is requested.
     bool enable_sops;  ///< Whether sequence output protection is requested.
     bool span_adaptive = false;  ///< Permit loss-driven bitrate adjustment for an automatic stream.
+    bool desktop_pointer_v1 = false;  ///< Client understands the per-stream Windows cursor extension.
     bool single_pacing = false;  ///< Single-screen client opted into short, frame-local burst pacing.
     bool span_displays = false;  ///< Whether the client requested one image spanning all host displays.
     std::string span_client_layout;  ///< Client monitor layout used to arrange a spanned capture.

@@ -390,6 +390,44 @@ TEST_F(InputGamepadSessionTest, SerializesArrivalAndStatePacketsForOneController
   EXPECT_EQ(adapter->gamepad()->profile().gamepad_kind, lvh::GamepadProfileKind::switch_pro);
 }
 
+TEST_F(InputGamepadSessionTest, LocalPointerRequiresTheActiveTransport) {
+  ASSERT_FALSE(task_pool.running());
+  auto mail = std::make_shared<safe::mail_raw_t>();
+  auto stream_input = input::alloc(mail, "desktop-pointer-visibility");
+  auto pointer = std::make_shared<desktop_pointer::state_t>();
+  auto other = std::make_shared<safe::mail_raw_t>();
+  input::passthrough(stream_input, {0, 0, 0, 4, 0x31, 0x50, 0x54, 0x44}, other, pointer);
+  EXPECT_TRUE(pointer->visible.load());
+  input::passthrough(stream_input, {0, 0, 0, 4, 0x31, 0x50, 0x54, 0x44}, mail, pointer);
+  EXPECT_FALSE(pointer->visible.load());
+  input::passthrough(stream_input, {0, 0, 0, 4, 0x30, 0x50, 0x54, 0x44}, mail, pointer);
+  EXPECT_TRUE(pointer->visible.load());
+  EXPECT_EQ(input::testing::queued_input_packet_count(stream_input), 0U);
+}
+
+TEST_F(InputGamepadSessionTest, OnlyAdjacentDesktopHoverCanMerge) {
+  ASSERT_FALSE(task_pool.running());
+  auto mail = std::make_shared<safe::mail_raw_t>();
+  auto stream_input = input::alloc(mail, "desktop-pointer-order");
+  auto pointer = std::make_shared<desktop_pointer::state_t>();
+  const auto send = [&](std::uint8_t mode, std::uint8_t width) {
+    input::passthrough(stream_input, {0, 0, 0, 14, mode, 0x50, 0x54, 0x44, 0, 1, 0, 2, 0, 0, 0, width, 0, 40}, mail, pointer);
+  };
+  for (int i = 0; i < 10000; ++i) {
+    send(0x32, 50);
+  }
+  EXPECT_EQ(input::testing::queued_input_packet_count(stream_input), 1U);
+  send(0x32, 51);
+  send(0x33, 51);
+  send(0x33, 51);
+  send(0x32, 51);
+  send(0x32, 0);
+  EXPECT_EQ(input::testing::queued_input_packet_count(stream_input), 5U);
+  input::testing::process_queued_messages(stream_input);
+  EXPECT_EQ(pointer->timing.count, 5U);
+  EXPECT_EQ(pointer->timing.merged, 9999U);
+}
+
 TEST_F(InputGamepadSessionTest, YieldsAfterBoundedPacketBatch) {
   ASSERT_FALSE(task_pool.running());
   auto stream_input = input::alloc(std::make_shared<safe::mail_raw_t>(), "bounded-input-batch");

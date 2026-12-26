@@ -1831,6 +1831,7 @@ namespace video {
     capture_ctxs.emplace_back(std::move(*initial_capture_ctx));
     // Preserve the dual session configuration while closed contexts are removed during reinit.
     const auto span_recovery_config = capture_ctxs.front().config;
+    const auto *cursor = span_recovery_config.desktopPointer ? &span_recovery_config.desktopPointer->visible : &display_cursor;
     const auto &encoder = *capture_ctxs.front().encoder_p;
 
     // Get all the monitor names now, rather than at boot, to
@@ -1986,7 +1987,7 @@ namespace video {
         return true;
       };
 
-      auto status = disp->capture(push_captured_image_callback, pull_free_image_callback, &display_cursor);
+      auto status = disp->capture(push_captured_image_callback, pull_free_image_callback, cursor);
 
       if (artificial_reinit && status != platf::capture_e::capture_error) {
         status = platf::capture_e::reinit;
@@ -3096,6 +3097,8 @@ namespace video {
     }
 
     const auto &encoder = *synced_session_ctxs.front()->encoder_p;
+    const auto pointer = synced_session_ctxs.front()->config.desktopPointer;
+    const auto *cursor = pointer ? &pointer->visible : &display_cursor;
 
     while (encode_session_ctx_queue.running()) {
       // Refresh display names since a display removal might have caused the reinitialization
@@ -3211,7 +3214,7 @@ namespace video {
         return true;
       };
 
-      auto status = disp->capture(push_captured_image_callback, pull_free_image_callback, &display_cursor);
+      auto status = disp->capture(push_captured_image_callback, pull_free_image_callback, cursor);
       switch (status) {
         case platf::capture_e::reinit:
         case platf::capture_e::capture_error:

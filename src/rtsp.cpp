@@ -1176,6 +1176,10 @@ namespace rtsp_stream {
       config.monitor.enableIntraRefresh = (int) util::from_view(args.at("x-ss-video[0].intraRefresh"sv));
       config.monitor.spanDisplays = session.span_displays ? 1 : 0;
       config.monitor.spanClientLayout = session.span_client_layout;
+      if (session.desktop_pointer_v1 && session.single_pacing && !session.span_displays) {
+        config.monitor.desktopPointer = std::make_shared<desktop_pointer::state_t>();
+        BOOST_LOG(info) << "Desktop pointer v1 negotiated"sv;
+      }
       if (session.span_displays || session.single_pacing) {
         config.monitor.spanFeedback = std::make_shared<span_transport::feedback_t>();
         config.monitor.spanFeedback->adaptive = session.span_adaptive;
