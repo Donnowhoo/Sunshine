@@ -151,6 +151,37 @@ namespace display_pair {
       return choice_e::hold;
     }
 
+    /// @brief Resolve the desktop source independently of the scaled target signal.
+    const DISPLAYCONFIG_SOURCE_MODE *source(const DISPLAYCONFIG_PATH_INFO &path) const {
+      if (path.sourceInfo.modeInfoIdx >= raw.modes.size()) {
+        return nullptr;
+      }
+      const auto &m = raw.modes[path.sourceInfo.modeInfoIdx];
+      if (m.infoType != DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE || m.id != path.sourceInfo.id || !same_adapter(m.adapterId, path.sourceInfo.adapterId) || !m.sourceMode.width || !m.sourceMode.height) {
+        return nullptr;
+      }
+      return &m.sourceMode;
+    }
+
+    /// @brief Detect a known timing mismatch only. Unknown timings must not cause blind writes.
+    bool standby_drift(const profile_t &p) const {
+      if (current(p) != choice_e::dummy || !known(p)) {
+        return false;
+      }
+      bool mismatch = false;
+      for (const auto &id : p.dongles) {
+        const auto &path = *find(id)->active();
+        const auto &rate = path.targetInfo.refreshRate;
+        if (!source(path) || path.targetInfo.rotation != DISPLAYCONFIG_ROTATION_IDENTITY || !rate.Numerator || !rate.Denominator) {
+          return false;
+        }
+        // Nominal 60 and 60000/1001 are both normal. Allow small clock rounding.
+        const auto mhz = std::uint64_t(rate.Numerator) * 1000 / rate.Denominator;
+        mismatch |= mhz < 59800 || mhz > 60200;
+      }
+      return mismatch;
+    }
+
     /// @brief Compare active desktop modes by stable panel path, not by reusable Windows source numbers.
     bool restored(const profile_t &p) const {
       if (current(p) != choice_e::physical) {
@@ -327,9 +358,55 @@ namespace display_pair {
     return std::nullopt;
   }
 
+  /// @brief Preserve the exact two active desktop sizes and positions during an idle timing correction.
+  template<class Desktop, class Allowed>
+  bool repair_standby(Desktop &desktop, const inventory_t &map, const profile_t &p, Allowed allowed) {
+    if (!map.standby_drift(p)) {
+      return false;
+    }
+    constexpr std::array<DISPLAYCONFIG_RATIONAL, 2> rates {{{60, 1}, {60000, 1001}}};
+    for (const auto &rate : rates) {
+      layout_t candidate;
+      for (const auto &id : p.dongles) {
+        auto path = *map.find(id)->active();
+        auto mode = map.raw.modes[path.sourceInfo.modeInfoIdx];
+        path.flags = DISPLAYCONFIG_PATH_ACTIVE;
+        path.sourceInfo.modeInfoIdx = static_cast<UINT32>(candidate.modes.size());
+        path.sourceInfo.statusFlags = path.targetInfo.statusFlags = 0;
+        path.targetInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+        path.targetInfo.refreshRate = rate;
+        path.targetInfo.scanLineOrdering = DISPLAYCONFIG_SCANLINE_ORDERING_PROGRESSIVE;
+        path.targetInfo.scaling = DISPLAYCONFIG_SCALING_PREFERRED;
+        candidate.paths.emplace_back(path);
+        candidate.modes.emplace_back(mode);
+      }
+      if (!desktop.submit(candidate, true)) {
+        continue;
+      }
+      const auto fresh = desktop.read(true);
+      if (!map.still_matches(fresh) || !fresh.standby_drift(p)) {
+        return false;
+      }
+      for (const auto &id : p.dongles) {
+        const auto &before = *map.find(id)->active();
+        const auto &after = *fresh.find(id)->active();
+        const auto &a = *map.source(before);
+        const auto &b = *fresh.source(after);
+        const auto &old_rate = before.targetInfo.refreshRate;
+        const auto &new_rate = after.targetInfo.refreshRate;
+        if (a.width != b.width || a.height != b.height || a.position.x != b.position.x || a.position.y != b.position.y ||
+            a.pixelFormat != b.pixelFormat || old_rate.Numerator != new_rate.Numerator || old_rate.Denominator != new_rate.Denominator) {
+          return false;
+        }
+      }
+      return allowed() && desktop.submit(candidate, false);
+    }
+    return false;
+  }
+
   /// @brief Activate only a validated complete pair. Roll back an unexpected post-apply topology.
-  template<class Desktop>
-  bool transition(Desktop &desktop, const inventory_t &all, const profile_t &p, choice_e pair, bool restore) {
+  template<class Desktop, class Allowed>
+  bool transition(Desktop &desktop, const inventory_t &all, const profile_t &p, choice_e pair, bool restore, Allowed allowed) {
     if (pair == choice_e::hold || !all.known(p)) {
       return false;
     }
@@ -358,7 +435,7 @@ namespace display_pair {
     if (!target || !all.still_matches(desktop.read(true))) {
       return false;
     }
-    if (!desktop.submit(*target, false)) {
+    if (!allowed() || !desktop.submit(*target, false)) {
       return false;
     }
     try {
@@ -394,5 +471,13 @@ namespace display_pair {
       desktop.submit(recovery, false);
     }
     return false;
+  }
+
+  /// @brief Explicit enrollment and isolated tests already own their display transaction.
+  template<class Desktop>
+  bool transition(Desktop &desktop, const inventory_t &all, const profile_t &p, choice_e pair, bool restore) {
+    return transition(desktop, all, p, pair, restore, []() {
+      return true;
+    });
   }
 }  // namespace display_pair

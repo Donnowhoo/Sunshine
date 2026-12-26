@@ -30,6 +30,15 @@ namespace display_pair {
 
     std::atomic<unsigned long long> generation {};  ///< Invalidate cached dual capture after a verified change.
 
+    /// @brief Observe the desktop owner without opening Explorer or sending it messages.
+    DWORD shell_owner() {
+      DWORD pid {};
+      if (const auto shell = GetShellWindow()) {
+        GetWindowThreadProcessId(shell, &pid);
+      }
+      return pid;
+    }
+
     /// @brief CCD implementation, kept separate from decision logic for test isolation.
     struct desktop_t {
       /// @brief Fail closed on a partial inventory. Inactive outputs can still have usable routes.
@@ -174,7 +183,12 @@ namespace display_pair {
 
     /// @brief A hidden top-level window receives broadcast changes, unlike a message-only window.
     LRESULT CALLBACK window_proc(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
-      if (msg == WM_DISPLAYCHANGE || msg == WM_DEVICECHANGE || (msg == WM_POWERBROADCAST && wp == PBT_APMRESUMEAUTOMATIC)) {
+      static const auto taskbar_created = RegisterWindowMessageW(L"TaskbarCreated");
+      if (msg == WM_QUERYENDSESSION || msg == WM_ENDSESSION) {
+        const bool ending = msg == WM_QUERYENDSESSION || wp != 0;
+        SetWindowLongPtrW(window, GWLP_USERDATA, ending ? 1 : 0);
+        PostThreadMessageW(GetCurrentThreadId(), refresh_message, 0, 0);
+      } else if ((taskbar_created && msg == taskbar_created) || msg == WM_DISPLAYCHANGE || msg == WM_DEVICECHANGE || (msg == WM_POWERBROADCAST && wp == PBT_APMRESUMEAUTOMATIC)) {
         SetTimer(window, debounce_timer, 250, nullptr);
       } else if (msg == WM_TIMER && (wp == debounce_timer || wp == reconnect_timer)) {
         if (wp == debounce_timer) {
@@ -221,6 +235,7 @@ namespace display_pair {
       report_t report;  ///< Sunshine log sink.
       policy_t policy;  ///< Pair switch state.
       recovery_t recovery;  ///< Bound automatic corrections during device re-enumeration.
+      desktop_guard_t guard;  ///< Protect the shell and a visible remote desktop.
       desktop_t desktop;  ///< Windows configuration adapter.
       unsigned attempts {};  ///< Rate limit for repeated driver failures.
       unsigned retries {};  ///< Limit transient enumeration retries.
@@ -260,6 +275,14 @@ namespace display_pair {
 
       /// @brief Reconcile the complete inventory in a serialized display transaction.
       void reconcile(HWND window, bool command, bool idle) {
+        if (GetWindowLongPtrW(window, GWLP_USERDATA)) {
+          publish_ready(choice_e::hold);
+          if (link) {
+            ResetEvent(link->topology.handle);
+          }
+          guard = {};
+          return;
+        }
         const auto started = GetTickCount64();
         auto map = desktop.read(true);
         const unsigned physical = unsigned(map.find(profile.panels[0].id) != nullptr) + unsigned(map.find(profile.panels[1].id) != nullptr);
@@ -297,20 +320,66 @@ namespace display_pair {
         if (link && physical != 2) {
           ResetEvent(link->topology.handle);
         }
+        const auto pid = shell_owner();
         const bool was_dummy = policy.standby;
-        const auto choice = policy.select(physical, dummy, !known, current, !waking);
-        if (choice != choice_e::hold && was_dummy != (choice == choice_e::dummy)) {
-          // Windows may have already enabled the new pair with default positions.
+        auto next = policy;
+        const auto choice = next.select(physical, dummy, !known, current, !waking);
+        const bool timing = choice == choice_e::dummy && map.standby_drift(profile);
+        if (!timing || command) {
+          guard.attempted = false;
+        }
+        const bool correction = timing && !guard.attempted;
+        const bool restore_panels = choice == choice_e::physical && was_dummy;
+        const bool switching = choice != choice_e::hold && (current != choice || restore_panels || restoring);
+        // When a remote session still has an image, never remove that output
+        // because a preset, login or unplug temporarily produced a mixed set.
+        const bool mixed = current == choice_e::hold && switching;
+        const auto delay = guard.wait_ms(tick, pid, visible, command, idle, mixed || correction || (switching && (!idle || power_busy)), power_busy);
+        if (delay) {
+          if (!pid || current != last_pair) {
+            publish_ready(choice_e::hold);
+            if (link) {
+              ResetEvent(link->topology.handle);
+            }
+          }
+          status = L"Waiting for a stable desktop. Keeping the current outputs.";
+          SetTimer(window, debounce_timer, delay, nullptr);
+          return;
+        }
+        policy = next;
+        if (restore_panels) {
+          // Only physical panels have an exact saved mode. A valid standby
+          // preset may intentionally have a different desktop resolution.
           restoring = true;
+        } else if (choice == choice_e::dummy) {
+          restoring = false;
         }
         remember();
         if (choice == choice_e::hold) {
           publish_ready(current);
+          if (link) {
+            ResetEvent(link->topology.handle);
+          }
           status = L"Incomplete or unknown display pair. Keeping current outputs.";
           return;
         }
         const bool begin_wake = choice == choice_e::physical && (was_dummy || last_pair == choice_e::dummy || command);
         const bool repair = choice == choice_e::physical && drift;
+        const auto allowed = [&]() {
+          return !GetWindowLongPtrW(window, GWLP_USERDATA) && WaitForSingleObject(stop.handle, 0) != WAIT_OBJECT_0 &&
+                 (!visible || (shell_owner() == pid && (command || WaitForSingleObject(busy.handle, 0) != WAIT_OBJECT_0)));
+        };
+        if (correction && !switching && !command && idle && !power_busy) {
+          guard.attempted = true;
+          if (repair_standby(desktop, map, profile, allowed)) {
+            publish_ready(choice_e::hold);
+            ++generation;
+            report("Standby timing correction submitted. Verifying both outputs.");
+            SetTimer(window, debounce_timer, 800, nullptr);
+            return;
+          }
+          report("No safe 60 Hz correction available. Preserving the current desktop.");
+        }
         if (current != choice || restoring || repair) {
           publish_ready(choice_e::hold);
           const auto now = std::chrono::steady_clock::now();
@@ -323,11 +392,14 @@ namespace display_pair {
             return;
           }
           report(command ? "Processing an explicit pair switch." : "Reconciling an automatic layout change.");
-          if (!transition(desktop, map, profile, choice, restoring || repair)) {
+          if (!transition(desktop, map, profile, choice, restoring || repair, allowed)) {
             throw std::runtime_error("Display pair validation or activation failed. Check both devices.");
           }
           const std::string result = choice == choice_e::physical ? "Physical monitor pair restored." : "Standby monitor pair enabled.";
           report((result + " Scan and transition: " + std::to_string(GetTickCount64() - started) + " ms.").c_str());
+          if (choice == choice_e::dummy) {
+            SetTimer(window, debounce_timer, 2500, nullptr);
+          }
         }
         if (begin_wake) {
           recovery.wake(GetTickCount64());
@@ -343,7 +415,9 @@ namespace display_pair {
         if (link && direct_power(known, physical, dummy, choice)) {
           SetEvent(link->topology.handle);
         }
-        status = choice == choice_e::physical ? L"Both physical monitors are active." : L"Both standby dongles are active.";
+        status = choice == choice_e::physical ? L"Both physical monitors are active." :
+                 timing && guard.attempted   ? L"Both dongles are active. A 60 Hz timing could not be verified." :
+                                               L"Both standby dongles are active.";
       }
 
       /// @brief Wait without polling while both pairs are present.
@@ -391,6 +465,9 @@ namespace display_pair {
               if (retries < 2) {
                 ++retries;
                 SetTimer(window, debounce_timer, 900, nullptr);
+              } else {
+                // A later unrelated hotplug must not inherit a command's exemption.
+                command = false;
               }
             }
           }

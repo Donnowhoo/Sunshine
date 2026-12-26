@@ -138,6 +138,33 @@ TEST(DisplayPair, WakeDoesNotInterpretTransientDummyAsNewOffRequest) {
   EXPECT_EQ(policy.select(2, 2, false, choice_e::physical, false), choice_e::dummy);
 }
 
+TEST(DisplayPair, ShellMustSurviveLogonAndReplacementBeforeAutomaticSwitch) {
+  desktop_guard_t g;
+  EXPECT_EQ(g.wait_ms(0, 0, true, false, true, true, false), 4000u);
+  EXPECT_EQ(g.wait_ms(3000, 1, true, false, true, false, false), 2500u);
+  EXPECT_EQ(g.wait_ms(5499, 1, true, false, true, false, false), 1u);
+  EXPECT_EQ(g.wait_ms(5500, 1, true, false, true, false, false), 0u);
+  EXPECT_EQ(g.wait_ms(6000, 2, true, false, true, true, false), 2500u);
+  EXPECT_EQ(g.wait_ms(8500, 2, true, false, true, true, false), 2000u);
+  EXPECT_EQ(g.wait_ms(9500, 2, true, false, true, true, false), 1000u);
+  EXPECT_EQ(g.wait_ms(10500, 2, true, false, true, true, false), 0u);
+}
+
+TEST(DisplayPair, PresetAndLiveStreamPostponeRepairButKeepRecoveryAvailable) {
+  desktop_guard_t g;
+  EXPECT_EQ(g.wait_ms(1, 0, false, false, false, true, true), 0u);
+  EXPECT_EQ(g.wait_ms(50, 1, true, true, false, true, true), 0u);
+  EXPECT_EQ(g.wait_ms(3000, 1, true, false, true, true, true), 500u);
+  EXPECT_EQ(g.wait_ms(4000, 1, true, false, true, true, false), 2000u);
+  for (unsigned i = 5000; i < 60000; i += 100) {
+    EXPECT_EQ(g.wait_ms(i, 1, true, false, false, true, false), 4000u);
+  }
+  EXPECT_EQ(g.wait_ms(60100, 1, true, false, true, true, false), 2000u);
+  EXPECT_EQ(g.wait_ms(60200, 1, true, false, true, false, false), 0u);
+  EXPECT_EQ(g.wait_ms(64000, 1, true, false, true, true, false), 2000u);
+  EXPECT_EQ(g.wait_ms(66000, 1, true, false, true, true, false), 0u);
+}
+
 #ifdef _WIN32
   // local includes
   #include "src/platform/windows/display_pair_ccd.h"
@@ -374,6 +401,119 @@ TEST(DisplayPair, RestoresChangedGeometryOrRefreshOnWake) {
     fake_desktop_t api {};
     EXPECT_TRUE(transition(api, changed, p, choice_e::physical, true));
     EXPECT_EQ(api.writes, 1);
+  }
+}
+
+TEST(DisplayPair, ANewShellOrPowerTransactionVetoesTheLastWrite) {
+  auto p = simulated(false, false).snapshot();
+  fake_desktop_t api {};
+  auto map = api.read(true);
+  ASSERT_TRUE(map.enroll(p));
+  bool checked = false;
+  EXPECT_FALSE(transition(api, map, p, choice_e::dummy, false, [&]() {
+    checked = true;
+    return false;
+  }));
+  EXPECT_TRUE(checked);
+  EXPECT_EQ(api.writes, 0);
+}
+
+TEST(DisplayPair, CustomStandbySourceSizesAtSixtyArePreserved) {
+  auto p = simulated(false, false).snapshot();
+  auto map = simulated(true, true);
+  ASSERT_TRUE(map.enroll(p));
+  auto &left = map.outputs[2].routes[0];
+  auto &right = map.outputs[3].routes[1];
+  left.targetInfo.refreshRate = {60000, 1001};
+  right.targetInfo.refreshRate = {60, 1};
+  map.raw.modes[0].sourceMode.width = 2880;
+  map.raw.modes[0].sourceMode.height = 1800;
+  map.raw.modes[1].sourceMode.position.x = 2880;
+  EXPECT_FALSE(map.standby_drift(p));
+  right.targetInfo.refreshRate = {30, 1};
+  EXPECT_TRUE(map.standby_drift(p));
+  left.targetInfo.refreshRate = {144, 1};
+  EXPECT_TRUE(map.standby_drift(p));
+  auto invalid = map;
+  invalid.outputs[2].routes[0].sourceInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+  EXPECT_FALSE(invalid.standby_drift(p));
+  invalid = map;
+  invalid.raw.modes[0].id = 99;
+  EXPECT_FALSE(invalid.standby_drift(p));
+  invalid = map;
+  invalid.outputs[3].routes[1].targetInfo.refreshRate = {0, 0};
+  EXPECT_FALSE(invalid.standby_drift(p));
+  invalid = map;
+  invalid.outputs[0].routes[0].flags = DISPLAYCONFIG_PATH_ACTIVE;
+  EXPECT_FALSE(invalid.standby_drift(p));
+  EXPECT_FALSE(simulated(false, true).standby_drift(p));
+}
+
+TEST(DisplayPair, TimingRepairRequiresStableTargetsAndKeepsDesktopGeometry) {
+  auto p = simulated(false, false).snapshot();
+  auto map = simulated(true, true);
+  ASSERT_TRUE(map.enroll(p));
+  map.outputs[2].routes[0].targetInfo.refreshRate = {144, 1};
+  map.outputs[3].routes[1].targetInfo.refreshRate = {30, 1};
+  map.raw.modes[0].sourceMode.width = 2880;
+  map.raw.modes[0].sourceMode.height = 1800;
+  map.raw.modes[1].sourceMode.position.x = 2880;
+
+  struct mock_t {
+    inventory_t now;  ///< Change after validation to simulate a display race.
+    bool deny {};  ///< Refuse both safe rates.
+    unsigned writes {};  ///< Count actual submissions.
+    layout_t last {};  ///< Last submitted layout.
+
+    /// @brief Simulate a fresh inventory check.
+    inventory_t read(bool) const {
+      return now;
+    }
+
+    /// @brief Only the exact fractional refresh rate validates on this mock.
+    bool submit(layout_t &candidate, bool validate) {
+      if (validate) {
+        return !deny && candidate.paths[0].targetInfo.refreshRate.Denominator == 1001;
+      }
+      ++writes;
+      last = candidate;
+      return true;
+    }
+  };
+
+  mock_t api {map};
+  const auto allow = []() {
+    return true;
+  };
+  EXPECT_FALSE(repair_standby(api, simulated(false, true), p, allow));
+  api.deny = true;
+  EXPECT_FALSE(repair_standby(api, map, p, allow));
+  api.deny = false;
+  api.now.outputs.pop_back();
+  EXPECT_FALSE(repair_standby(api, map, p, allow));
+  api.now = map;
+  ++api.now.raw.modes[1].sourceMode.position.x;
+  EXPECT_FALSE(repair_standby(api, map, p, allow));
+  api.now = map;
+  api.now.outputs[2].routes[0].targetInfo.refreshRate = {60, 1};
+  EXPECT_FALSE(repair_standby(api, map, p, allow));
+  api.now = map;
+  EXPECT_FALSE(repair_standby(api, map, p, []() {
+    return false;
+  }));
+  EXPECT_EQ(api.writes, 0u);
+  ASSERT_TRUE(repair_standby(api, map, p, allow));
+  EXPECT_EQ(api.writes, 1u);
+  ASSERT_EQ(api.last.paths.size(), 2u);
+  ASSERT_EQ(api.last.modes.size(), 2u);
+  EXPECT_EQ(api.last.modes[0].sourceMode.width, 2880u);
+  EXPECT_EQ(api.last.modes[0].sourceMode.height, 1800u);
+  EXPECT_EQ(api.last.modes[1].sourceMode.width, 2560u);
+  EXPECT_EQ(api.last.modes[1].sourceMode.position.x, 2880);
+  for (const auto &r : api.last.paths) {
+    EXPECT_EQ(r.targetInfo.refreshRate.Numerator, 60000u);
+    EXPECT_EQ(r.targetInfo.refreshRate.Denominator, 1001u);
+    EXPECT_EQ(r.targetInfo.modeInfoIdx, DISPLAYCONFIG_PATH_MODE_IDX_INVALID);
   }
 }
 

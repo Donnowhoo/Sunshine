@@ -20,6 +20,48 @@ namespace display_pair {
     return known && physical == 2 && dummy == 2 && verified != choice_e::hold;
   }
 
+  /// @brief Do not change a visible desktop during logon, Explorer replacement or remote use.
+  struct desktop_guard_t {
+    std::uint32_t shell {};  ///< Last observed desktop shell process.
+    std::uint64_t stable_after {};  ///< Give a new shell time to restore its windows.
+    std::uint64_t check_after {};  ///< Wait for a complete, quiet display configuration.
+    bool attempted {};  ///< At most one automatic timing repair per observed fault.
+
+    /// @brief Return a delay in ms. A zero delay permits the operation.
+    unsigned wait_ms(std::uint64_t now, std::uint32_t pid, bool visible, bool command, bool idle, bool disturbed, bool busy) {
+      if (shell != pid) {
+        shell = pid;
+        stable_after = now + 2500;
+        check_after = 0;
+      }
+      if (!disturbed || command || !visible) {
+        check_after = 0;
+      }
+      // Never strand a headless host. Trusted local power commands do not
+      // have to wait for an active Moonlight session to end.
+      if (!visible || command) {
+        return 0;
+      }
+      if (!pid) {
+        return 4000;
+      }
+      if (now < stable_after) {
+        return static_cast<unsigned>(stable_after - now);
+      }
+      if (!disturbed) {
+        return 0;
+      }
+      if (!idle || busy) {
+        check_after = 0;
+        return busy ? 500 : 4000;
+      }
+      if (!check_after) {
+        check_after = now + 2000;
+      }
+      return now < check_after ? static_cast<unsigned>(check_after - now) : 0;
+    }
+  };
+
   /// @brief Bound the quiet period for transient panels without sleeping in the display scheduler.
   struct recovery_t {
     std::uint64_t busy_until {};  ///< Deadline for one uninterrupted BrightControl operation.
