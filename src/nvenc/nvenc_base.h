@@ -345,7 +345,7 @@ namespace NVENC_NAMESPACE {
     ) const;
 
     /**
-     * @brief Encoder-thread state for a negotiated dual stream with hardware bitrate support.
+     * @brief Encoder-thread state for a negotiated stream with hardware bitrate support.
      */
     struct span_rate_t {
       std::shared_ptr<span_transport::feedback_t> feedback;  ///< Per-client repair counters.
@@ -359,7 +359,7 @@ namespace NVENC_NAMESPACE {
     /// @brief Adjust only the bit budget between completed frames, without resetting references.
     void update_span_rate();
 
-    std::unique_ptr<span_rate_t> span_rate;  ///< Absent in manual and single-monitor sessions.
+    std::unique_ptr<span_rate_t> span_rate;  ///< Absent in manual and legacy sessions.
     NV_ENC_OUTPUT_PTR output_bitstream = nullptr;
 
     struct {

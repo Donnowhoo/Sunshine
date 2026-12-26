@@ -1176,10 +1176,11 @@ namespace rtsp_stream {
       config.monitor.enableIntraRefresh = (int) util::from_view(args.at("x-ss-video[0].intraRefresh"sv));
       config.monitor.spanDisplays = session.span_displays ? 1 : 0;
       config.monitor.spanClientLayout = session.span_client_layout;
-      if (session.span_displays) {
+      if (session.span_displays || session.single_pacing) {
         config.monitor.spanFeedback = std::make_shared<span_transport::feedback_t>();
         config.monitor.spanFeedback->adaptive = session.span_adaptive;
-        BOOST_LOG(info) << "Dual monitor: paced video, adaptive bitrate requested: "sv << session.span_adaptive;
+        BOOST_LOG(info) << (session.span_displays ? "Dual monitor"sv : "Single monitor"sv)
+                        << ": paced video, adaptive bitrate requested: "sv << session.span_adaptive;
       }
 
       configuredBitrateKbps = util::from_view(args.at("x-ml-video.configuredBitrateKbps"sv));

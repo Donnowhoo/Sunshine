@@ -1,6 +1,6 @@
 /**
  * @file src/span_transport.h
- * @brief Per-stream burst pacing and video feedback for dual monitor sessions.
+ * @brief Per-stream burst pacing and video feedback for negotiated streams.
  */
 #pragma once
 
@@ -56,11 +56,55 @@ namespace span_transport {
   }
 
   /**
+   * @brief Allow single-screen pacing only for an explicit request from a compatible client.
+   * @param span Whether the existing multi-display policy already owns the stream.
+   * @param mode Launch or resume parameter supplied by the client.
+   * @return True for a supported single-screen mode.
+   */
+  inline bool single_requested(bool span, std::string_view mode) {
+    return !span && (mode == "manual" || mode == "auto");
+  }
+
+  /**
+   * @brief Count data and parity packets in one aligned video block without encoding it twice.
+   * @param data Number of data shards, including the last partially filled one.
+   * @param percent Repair percentage, or zero if disabled.
+   * @param minimum Negotiated minimum number of repair shards.
+   * @return Total number of packets in this block.
+   */
+  inline std::size_t wire_packets(std::size_t data, std::size_t percent, std::size_t minimum) {
+    return data + (percent && data ? std::max(minimum, (data * percent + 99) / 100) : 0);
+  }
+
+  /**
+   * @brief Spread large desktop updates over at most a quarter frame, capped at four milliseconds.
+   * @param sessions Number of streams on the shared sender.
+   * @param kbps Current video budget in kilobits per second.
+   * @param fps Requested frames per second.
+   * @param bytes Wire packet size in bytes.
+   * @param packets Total packet count including repair packets in all blocks.
+   * @return An empty plan for small updates or a shared sender. The first batch never waits.
+   */
+  inline pacing_t single_pacing(unsigned sessions, int kbps, int fps, std::size_t bytes, std::size_t packets) {
+    auto plan = pacing(true, sessions, kbps, fps, bytes);
+    if (!plan.batch || packets <= plan.batch || packets > 4096) {
+      return {};
+    }
+    // Limit the number of timer wakeups. Compress the entire schedule for
+    // keyframes instead of sending the remaining repair packets all at once.
+    plan.limit = std::chrono::nanoseconds {std::min(4000000, 250000000 / fps)};
+    plan.batch = std::max(plan.batch, std::min<std::size_t>(24, (packets + 7) / 8));
+    plan.per_packet = std::min(plan.per_packet, plan.limit / static_cast<std::int64_t>(packets));
+    return plan;
+  }
+
+  /**
    * @brief Only the control thread parses reports. The encoder consumes one counter per sampling window.
    */
   struct feedback_t {
     bool adaptive {};  ///< Only an explicit automatic client may change the encoder bitrate.
     unsigned reports {};  ///< Frame repair reports processed by this session's control thread.
+    unsigned invalidations {};  ///< Recovery requests including repeated ranges, never used as a loss estimate.
     unsigned incomplete {};  ///< Number of distinct unrecoverable frames in session diagnostics.
     std::atomic_uint losses {};  ///< Distinct frames with too few received shards for repair.
     std::atomic_int video_kbps {};  ///< Last accepted adaptive setting, or zero before reconfiguration.

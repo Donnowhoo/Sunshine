@@ -16,6 +16,30 @@ BeforeAll {
     . $sourcePath
 }
 
+Describe "Setup browser isolation" {
+    It "keeps the default browser closed even during interactive installation" {
+        # Parse the installer as data. Never run its machine-wide setup commands in this test.
+        $path = Join-Path $PSScriptRoot "..\..\src_assets\windows\misc\sunshine-setup.ps1"
+        $parseErrors = $null
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile($path, [ref]$null, [ref]$parseErrors)
+        if ($parseErrors.Count) { throw $parseErrors[0] }
+
+        $launches = $ast.FindAll({
+            param($node)
+            $node -is [System.Management.Automation.Language.CommandAst] -and
+                $node.GetCommandName() -in @('Start-Process', 'start', 'saps', 'Invoke-Item', 'ii')
+        }, $true)
+        foreach ($launch in $launches) {
+            $parts = $launch.CommandElements
+            $target = if ($parts[1].Extent.Text -eq '-FilePath') { $parts[2] } else { $parts[1] }
+            if ($target -isnot [System.Management.Automation.Language.StringConstantExpressionAst] -or
+                $target.Value -notin @('powershell.exe', 'icacls.exe')) {
+                throw "Unexpected setup launch at line $($launch.Extent.StartLineNumber)"
+            }
+        }
+    }
+}
+
 Describe "Write-RedirectedProcessOutput" {
     BeforeEach {
         Mock Write-LogMessage {}

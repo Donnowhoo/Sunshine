@@ -1,6 +1,6 @@
 /**
  * @file tests/unit/test_span_transport.cpp
- * @brief Test dual frame pacing and feedback without network traffic or a GPU.
+ * @brief Test negotiated frame pacing and feedback without network traffic or a GPU.
  */
 
 // test includes
@@ -38,6 +38,51 @@ TEST(SpanTransport, SingleAndConcurrentSessionsKeepOriginalSender) {
   EXPECT_EQ(span_transport::pacing(false, 1, 76652, 144, 1008).batch, 0U);
   EXPECT_EQ(span_transport::pacing(true, 2, 76652, 144, 1008).batch, 0U);
   EXPECT_EQ(span_transport::pacing(true, 0, 76652, 144, 1008).batch, 0U);
+}
+
+TEST(SpanTransport, SingleRequiresExplicitOptInAndDoesNotOverrideSpan) {
+  EXPECT_FALSE(span_transport::single_requested(false, ""));
+  EXPECT_FALSE(span_transport::single_requested(false, "1"));
+  EXPECT_FALSE(span_transport::single_requested(true, "auto"));
+  EXPECT_FALSE(span_transport::single_requested(true, "manual"));
+  EXPECT_TRUE(span_transport::single_requested(false, "manual"));
+  EXPECT_TRUE(span_transport::single_requested(false, "auto"));
+}
+
+TEST(SpanTransport, CountsRepairShardsPerBlockIncludingMinimum) {
+  EXPECT_EQ(span_transport::wire_packets(0, 20, 2), 0U);
+  EXPECT_EQ(span_transport::wire_packets(2, 20, 2), 4U);
+  EXPECT_EQ(span_transport::wire_packets(7, 0, 2), 7U);
+  EXPECT_EQ(span_transport::wire_packets(88, 20, 2), 106U);
+  EXPECT_EQ(span_transport::wire_packets(213, 20, 2) + span_transport::wire_packets(2, 20, 2), 260U);
+}
+
+TEST(SpanTransport, BypassesSmallUpdatesInvalidAndSharedStreams) {
+  EXPECT_EQ(span_transport::single_pacing(1, 41388, 60, 1408, 4).batch, 0U);
+  EXPECT_EQ(span_transport::single_pacing(2, 41388, 60, 1408, 108).batch, 0U);
+  EXPECT_EQ(span_transport::single_pacing(1, 41388, 0, 1408, 108).batch, 0U);
+  EXPECT_EQ(span_transport::single_pacing(1, 41388, 60, 1408, 4097).batch, 0U);
+}
+
+TEST(SpanTransport, SingleDesktopFrameUsesShortDeadlinesAllTheWayThroughRepair) {
+  const auto plan = span_transport::single_pacing(1, 41388, 60, 1408, 106);
+  EXPECT_EQ(plan.batch, 14U);
+  EXPECT_EQ(plan.offset(0).count(), 0);
+  EXPECT_TRUE(plan.offset(98) > plan.offset(84));
+  EXPECT_TRUE(plan.offset(106).count() <= 4000000);
+  EXPECT_EQ(plan.offset(0).count(), 0);
+}
+
+TEST(SpanTransport, SinglePacingBoundsWaitAtHighRefreshAndMultipleBlocks) {
+  for (int fps : {30, 60, 120, 144, 240}) {
+    for (std::size_t count = 5; count <= 1020; ++count) {
+      const auto plan = span_transport::single_pacing(1, 41388, fps, 1408, count);
+      EXPECT_TRUE(plan.batch >= 4 && plan.batch <= 24);
+      EXPECT_TRUE(plan.offset(count).count() <= 250000000 / fps);
+      EXPECT_TRUE(plan.offset(count).count() <= 4000000);
+      EXPECT_TRUE(plan.offset(count) > plan.offset(count - 1));
+    }
+  }
 }
 
 TEST(SpanTransport, RejectsInvalidPacingInputs) {

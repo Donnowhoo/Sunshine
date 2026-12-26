@@ -676,8 +676,7 @@ namespace NVENC_NAMESPACE {
                      << frame_size_format % (client_config.bitrate / 8. / client_config.framerate) << " kB";
     log_created_encoder(init_params, enc_config, config, client_config, buffer_format);
 
-    if (client_config.spanDisplays && client_config.spanFeedback && client_config.spanFeedback->adaptive &&
-        nvenc->nvEncReconfigureEncoder && get_encoder_cap(init_params.encodeGUID, NV_ENC_CAPS_SUPPORT_DYN_BITRATE_CHANGE) > 0) {
+    if (client_config.spanFeedback && client_config.spanFeedback->adaptive && nvenc->nvEncReconfigureEncoder && get_encoder_cap(init_params.encodeGUID, NV_ENC_CAPS_SUPPORT_DYN_BITRATE_CHANGE) > 0) {
       span_rate = std::make_unique<span_rate_t>();
       span_rate->initial = init_params;
       span_rate->initial.encodeConfig = nullptr;
@@ -685,7 +684,7 @@ namespace NVENC_NAMESPACE {
       span_rate->feedback = client_config.spanFeedback;
       span_rate->feedback->video_kbps.store(0, std::memory_order_relaxed);
       span_rate->feedback->losses.store(0, std::memory_order_relaxed);
-      BOOST_LOG(info) << "NvEnc: dual monitor adaptive bitrate enabled";
+      BOOST_LOG(info) << (client_config.spanDisplays ? "NvEnc: dual monitor adaptive bitrate enabled" : "NvEnc: single monitor adaptive bitrate enabled");
     }
 
     encoder_state = {};
@@ -749,13 +748,13 @@ namespace NVENC_NAMESPACE {
     request.reInitEncodeParams = rate.initial;
     request.reInitEncodeParams.encodeConfig = &next;
     if (nvenc_failed(nvenc->nvEncReconfigureEncoder(encoder, &request))) {
-      BOOST_LOG(warning) << "NvEnc: keeping last working dual bitrate after driver rejection: " << last_nvenc_error_string;
+      BOOST_LOG(warning) << "NvEnc: keeping last working bitrate after driver rejection: " << last_nvenc_error_string;
       span_rate.reset();
       return;
     }
     const auto kbps = next.rcParams.averageBitRate / 1000;
     rate.feedback->video_kbps.store(static_cast<int>(kbps), std::memory_order_relaxed);
-    BOOST_LOG(info) << "NvEnc: dual video target " << kbps << " Kbps after " << losses
+    BOOST_LOG(info) << "NvEnc: adaptive video target " << kbps << " Kbps after " << losses
                     << " incomplete frames reported for " << frames << " encoded";
   }
 

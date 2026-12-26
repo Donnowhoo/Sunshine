@@ -36,6 +36,7 @@
 #include "platform/common.h"
 #include "process.h"
 #include "rtsp.h"
+#include "span_transport.h"
 #include "string_hash.h"
 #include "system_tray.h"
 #include "utility.h"
@@ -527,7 +528,11 @@ namespace nvhttp {
     launch_session->enable_hdr = util::from_view(get_arg(args, "hdrMode", "0"));
     launch_session->span_displays = util::from_view(get_arg(args, "sunshineSpanDisplays", "0")) != 0;
     launch_session->span_client_layout = get_arg(args, "sunshineSpanLayout", "");
-    launch_session->span_adaptive = launch_session->span_displays && get_arg(args, "sunshineSpanAdaptive", "0") == "1";
+    const auto single_mode = get_arg(args, "sunshineSinglePacing", "");
+    launch_session->single_pacing = span_transport::single_requested(launch_session->span_displays, single_mode);
+    launch_session->span_adaptive = launch_session->span_displays ?
+                                      get_arg(args, "sunshineSpanAdaptive", "0") == "1" :
+                                      launch_session->single_pacing && single_mode == "auto";
     if (launch_session->span_displays) {
       BOOST_LOG(info) << "Client requested a spanned capture of all displays with client layout ["sv << launch_session->span_client_layout << ']';
     }

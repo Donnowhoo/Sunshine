@@ -754,7 +754,7 @@ namespace stream {
     }
 
     // On the inbound control channel 0x5502 is a frame repair report. Avoid
-    // formatting a hex dump for every repaired/lost block on a busy dual stream.
+    // formatting a hex dump for every repaired/lost block on a negotiated stream.
     if (type == span_transport::fec_status_type && session->config.monitor.spanFeedback) {
       session->config.monitor.spanFeedback->report(payload);
       return;
@@ -1256,7 +1256,9 @@ namespace stream {
       auto firstFrame = frames[0];
       auto lastFrame = frames[1];
 
-      if (!session->config.monitor.spanDisplays) {
+      if (const auto &feedback = session->config.monitor.spanFeedback) {
+        ++feedback->invalidations;
+      } else if (!session->config.monitor.spanDisplays) {
         BOOST_LOG(debug)
           << "type [IDX_INVALIDATE_REF_FRAMES]"sv << std::endl
           << "firstFrame [" << firstFrame << ']' << std::endl
@@ -1836,9 +1838,21 @@ namespace stream {
 
         const auto &monitor = session->config.monitor;
         const auto adjusted = monitor.spanFeedback ? monitor.spanFeedback->video_kbps.load(std::memory_order_relaxed) : 0;
-        const auto pace = monitor.spanDisplays ?
-                            span_transport::pacing(true, session::running_sessions.load(std::memory_order_relaxed), adjusted > 0 ? adjusted : monitor.bitrate, monitor.framerate, blocksize + (session->video.cipher ? sizeof(video_packet_enc_prefix_t) : 0)) :
-                            span_transport::pacing_t {};
+        span_transport::pacing_t pace {};
+        if (monitor.spanDisplays || monitor.spanFeedback) {
+          const auto sessions = session::running_sessions.load(std::memory_order_relaxed);
+          const auto bitrate = adjusted > 0 ? adjusted : monitor.bitrate;
+          const auto bytes = blocksize + (session->video.cipher ? sizeof(video_packet_enc_prefix_t) : 0);
+          if (monitor.spanDisplays) {
+            pace = span_transport::pacing(true, sessions, bitrate, monitor.framerate, bytes);
+          } else if (sessions == 1) {
+            std::size_t packets = 0;
+            for (auto block = fec_blocks_begin; block != fec_blocks_end; ++block) {
+              packets += span_transport::wire_packets((block->size() + blocksize - 1) / blocksize, fecPercentage, session->config.minRequiredFecPackets);
+            }
+            pace = span_transport::single_pacing(sessions, bitrate, monitor.framerate, bytes, packets);
+          }
+        }
         if (pace.batch) {
           send_batch_size = std::min(send_batch_size, pace.batch);
         }
@@ -2413,8 +2427,9 @@ namespace stream {
       BOOST_LOG(debug) << "Waiting for control to end..."sv;
       session.controlEnd.view();
       if (const auto &feedback = session.config.monitor.spanFeedback) {
-        BOOST_LOG(info) << "Dual monitor: "sv << feedback->reports << " repair reports, "sv
-                        << feedback->incomplete << " distinct incomplete frames reported"sv;
+        BOOST_LOG(info) << (session.config.monitor.spanDisplays ? "Dual monitor: "sv : "Single monitor: "sv)
+                        << feedback->reports << " repair reports, "sv << feedback->incomplete
+                        << " distinct incomplete frames reported, "sv << feedback->invalidations << " recovery requests"sv;
       }
       // Reset input on session stop to avoid stuck repeated keys
       BOOST_LOG(debug) << "Resetting Input..."sv;
