@@ -104,8 +104,10 @@ jobs:
           )
 
           if [[ "${MATRIX_MSYSTEM}" == "ucrt64" ]]; then
+            # GCC 16.2.0-9 moved libatomic.a to its optional runtime package.
             dependencies+=(
               "mingw-w64-${TOOLCHAIN}-MinHook"
+              "mingw-w64-${TOOLCHAIN}-libatomic"
             )
           fi
 
@@ -137,6 +139,11 @@ jobs:
             pacman -Syu --noconfirm --ignore="${ignore_list}" "${dependencies[@]}"
           else
             pacman -Syu --noconfirm "${dependencies[@]}"
+          fi
+
+          if [[ "${MATRIX_MSYSTEM}" == "ucrt64" ]]; then
+            # Discover a missing static archive before the full application build.
+            test -f "$(gcc -print-file-name=libatomic.a)" || { echo "::error::Missing UCRT64 libatomic.a"; exit 1; }
           fi
 
       - name: Setup dotnet  # needed for wix
