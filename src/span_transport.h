@@ -23,7 +23,6 @@ namespace span_transport {
     std::chrono::nanoseconds per_packet {};  ///< Target interval including repair traffic.
     std::chrono::nanoseconds limit {};  ///< Maximum extra scheduling horizon for this frame.
     std::size_t shift {};  ///< Move this many packets from a large opening burst into spare tail slots.
-    std::size_t last_start {};  ///< First packet of the final batch after a shift.
 
     /**
      * @brief Size the next contiguous batch without changing the number or order of shards.
@@ -40,8 +39,9 @@ namespace span_transport {
      * @return Delay from the start of the frame.
      */
     std::chrono::nanoseconds offset(std::size_t sent) const {
-      // Keep all intermediate deadlines. The last group can start earlier.
-      const auto slot = sent && sent < last_start ? sent + shift : sent;
+      // Retain every original deadline, including the final group. Pulling
+      // the larger tail forward would create a new spike on a busy link.
+      const auto slot = sent ? sent + shift : sent;
       return std::min(limit, per_packet * static_cast<std::int64_t>(slot));
     }
   };
@@ -142,7 +142,6 @@ namespace span_transport {
     }
     const auto tail = (packets - 1) % plan.batch + 1;
     plan.shift = std::min(plan.batch / 2, plan.batch - tail);
-    plan.last_start = packets - tail - plan.shift;
   }
 
   /**

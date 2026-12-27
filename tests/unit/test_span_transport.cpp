@@ -107,7 +107,7 @@ TEST(SpanTransport, DesktopBatchPreservesBudgetAndShardOrder) {
               break;
             }
             EXPECT_TRUE(plan.offset(sent) >= previous);
-            EXPECT_TRUE(plan.offset(sent) <= old.offset(group * old.batch));
+            EXPECT_EQ(plan.offset(sent).count(), old.offset(group * old.batch).count());
             previous = plan.offset(sent);
             sent += take;
             ++group;
@@ -136,7 +136,8 @@ TEST(SpanTransport, DesktopBatchKeepsSlowAndSharedPaths) {
   balance_desktop(regular, 106, 41388, 1408);
   EXPECT_EQ(regular.next_batch(0), 8U);
   EXPECT_EQ(regular.next_batch(8), 14U);
-  EXPECT_EQ(regular.last_start, 92U);
+  EXPECT_EQ(regular.offset(92).count(), regular.per_packet.count() * 98);
+  EXPECT_EQ(regular.offset(8).count(), regular.per_packet.count() * 14);
 }
 
 TEST(SpanTransport, RecoveryExpiresAndNeverTaxesManualOrRepairedTraffic) {
