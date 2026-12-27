@@ -1859,9 +1859,9 @@ namespace stream {
               packets += span_transport::wire_packets((block->size() + blocksize - 1) / blocksize, fecPercentage, session->config.minRequiredFecPackets);
             }
             const bool recovering = monitor.desktopPointer && monitor.spanFeedback->take_recovery_frame();
-            const bool bound_tail = recovering && monitor.spanFeedback->delay_enabled &&
-                                    !monitor.spanFeedback->under_pressure(span_transport::feedback_t::now_ms());
-            pace = span_transport::single_pacing(sessions, bitrate, monitor.framerate, bytes, packets, recovering, bound_tail);
+            const bool pressure = monitor.spanFeedback->delay_enabled && monitor.spanFeedback->under_pressure(span_transport::feedback_t::now_ms());
+            const bool bound_tail = recovering && monitor.spanFeedback->delay_enabled && !pressure;
+            pace = span_transport::single_pacing(sessions, bitrate, monitor.framerate, bytes, packets, recovering || pressure, bound_tail);
           }
         }
         if (pace.batch) {

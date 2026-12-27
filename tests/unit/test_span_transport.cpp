@@ -270,3 +270,43 @@ TEST(SpanTransport, SeparatesQueuePressureFromFrameLoss) {
   EXPECT_TRUE(quality.sample(120, 0));
   EXPECT_EQ(quality.percent, 65);
 }
+
+TEST(SpanTransport, RespondsBeforeLossWindowWithoutDoubleCounting) {
+  span_transport::quality_t quality;
+  EXPECT_TRUE(quality.control(500, true, false, 30, 0));
+  EXPECT_EQ(quality.percent, 92);
+  EXPECT_FALSE(quality.control(1249, true, false, 74, 0));
+  EXPECT_TRUE(quality.control(1250, true, false, 75, 0));
+  EXPECT_EQ(quality.percent, 84);
+  EXPECT_FALSE(quality.control(1300, false, false, 78, 0));
+  EXPECT_TRUE(quality.control(2000, true, true, 120, 12));
+  EXPECT_EQ(quality.percent, 69);
+  EXPECT_FALSE(quality.control(3000, true, false, 60, 0));
+  EXPECT_FALSE(quality.control(4000, false, true, 120, 0));
+  EXPECT_EQ(quality.healthy, 0U);
+  EXPECT_FALSE(quality.control(6000, false, true, 120, 0));
+  EXPECT_FALSE(quality.control(8000, false, true, 120, 0));
+  EXPECT_TRUE(quality.control(10000, false, true, 120, 0));
+  EXPECT_EQ(quality.percent, 74);
+}
+
+TEST(SpanTransport, TransitOnlyFloorAndLegacyRateParity) {
+  span_transport::quality_t adaptive;
+  for (int i = 1; i <= 40; ++i) {
+    adaptive.control(i * 1000, true, i % 2 == 0, 120, 0);
+  }
+  EXPECT_EQ(adaptive.percent, 75);
+  EXPECT_FALSE(adaptive.control(42000, false, true, 120, 0));
+  EXPECT_EQ(adaptive.healthy, 0U);
+  span_transport::quality_t old;
+  span_transport::quality_t revised;
+  for (unsigned i = 1; i <= 20000; ++i) {
+    const auto frames = i % 137;
+    const auto lost = (i / 13) % 9;
+    EXPECT_FALSE(revised.control(i * 2000 - 1, false, false, frames, 0));
+    EXPECT_EQ(old.sample(frames, lost), revised.control(i * 2000, false, true, frames, lost));
+    EXPECT_EQ(old.percent, revised.percent);
+    EXPECT_EQ(old.pressure, revised.pressure);
+    EXPECT_EQ(old.healthy, revised.healthy);
+  }
+}

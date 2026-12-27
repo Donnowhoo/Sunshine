@@ -216,6 +216,42 @@ namespace span_transport {
     int percent = 100;  ///< Percentage of the initial video bitrate.
     unsigned healthy {};  ///< Consecutive low-loss windows.
     unsigned pressure {};  ///< Consecutive windows with significant loss.
+    std::int64_t next_cut {};  ///< Earliest subsequent transit-based cut, in steady milliseconds.
+    std::int64_t hold_until {};  ///< Do not restore bitrate while the queue is draining.
+
+    /**
+     * @brief Act on a new queue signal immediately without shortening the loss accounting interval.
+     * @param now Monotonic time in milliseconds.
+     * @param fresh A new negotiated delay indication for this encoder.
+     * @param due Whether the normal two-second loss window has ended.
+     * @param frames Frames in the loss window.
+     * @param losses Distinct missing frames, consumed only at the end of a window.
+     * @return Whether to reconfigure the encoder once for this frame.
+     */
+    bool control(std::int64_t now, bool fresh, bool due, unsigned frames, unsigned losses) {
+      if (fresh) {
+        healthy = 0;
+        hold_until = now + 2100;
+      }
+      if (due && frames >= 20 && losses >= 3 && losses * 100ULL >= frames * 3ULL) {
+        // Let loss recovery cut more deeply, but do not stack two cuts on this frame.
+        if (sample(frames, losses)) {
+          next_cut = now + 750;
+          return true;
+        }
+      } else if (due) {
+        if (now >= hold_until && !fresh) {
+          return sample(frames, losses);
+        }
+        pressure = 0;
+      }
+      if (!fresh || now < next_cut || percent <= 75) {
+        return false;
+      }
+      next_cut = now + 750;
+      percent = std::max(75, percent - 8);
+      return true;
+    }
 
     /**
      * @brief Evaluate a two-second sample. Sparse reports provide a lower bound on loss.
