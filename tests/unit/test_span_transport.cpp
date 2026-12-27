@@ -209,3 +209,64 @@ TEST(SpanTransport, BoundsLossResponseAndGradualRecovery) {
   }
   EXPECT_EQ(quality.percent, 100);
 }
+
+TEST(SpanTransport, BoundsDeadlineWithoutLargerRecoveryBursts) {
+  for (int fps : {30, 60, 120, 144, 240}) {
+    for (std::size_t n = 32; n <= 1020; ++n) {
+      const auto original = span_transport::single_pacing(1, 41388, fps, 1408, n);
+      const auto recovery = span_transport::single_pacing(1, 41388, fps, 1408, n, true);
+      const auto bounded = span_transport::single_pacing(1, 41388, fps, 1408, n, true, true);
+      EXPECT_EQ(bounded.batch, recovery.batch);
+      EXPECT_TRUE(bounded.offset((n - 1) / bounded.batch * bounded.batch) <= original.offset((n - 1) / original.batch * original.batch));
+    }
+  }
+  EXPECT_EQ(span_transport::single_pacing(2, 41388, 60, 1408, 96, true, true).batch, 0U);
+}
+
+TEST(SpanTransport, ConsumesOnlyNegotiatedFreshDesktopPressure) {
+  span_transport::feedback_t feedback;
+  std::uint8_t packet[] = {0, 0, 0, 4, 0x35, 0x50, 0x54, 0x44};
+  std::int64_t seen = 0;
+  feedback.adaptive = true;
+  EXPECT_FALSE(feedback.mark_delay(packet, 100));
+  feedback.adaptive = false;
+  feedback.delay_enabled = true;
+  EXPECT_FALSE(feedback.mark_delay(packet, 100));
+  feedback.adaptive = true;
+  EXPECT_FALSE(feedback.mark_delay({}, 100));
+  for (auto &byte : packet) {
+    byte ^= 1;
+    EXPECT_FALSE(feedback.mark_delay(packet, 100));
+    byte ^= 1;
+  }
+  EXPECT_FALSE(feedback.under_pressure(100));
+  EXPECT_TRUE(feedback.mark_delay(packet, 100));
+  EXPECT_TRUE(feedback.consume_delay(101, seen));
+  EXPECT_TRUE(feedback.under_pressure(2199));
+  EXPECT_FALSE(feedback.consume_delay(2101, seen));
+  EXPECT_FALSE(feedback.under_pressure(2200));
+  EXPECT_TRUE(feedback.mark_delay(packet, 3000));
+  EXPECT_FALSE(feedback.consume_delay(5100, seen));
+  EXPECT_TRUE(feedback.mark_delay(packet, 6000));
+  EXPECT_TRUE(feedback.consume_delay(6001, seen));
+}
+
+TEST(SpanTransport, SeparatesQueuePressureFromFrameLoss) {
+  span_transport::quality_t quality;
+  EXPECT_FALSE(quality.sample(5, 0, true));
+  EXPECT_EQ(quality.percent, 100);
+  EXPECT_TRUE(quality.sample(120, 0, true));
+  EXPECT_EQ(quality.percent, 92);
+  for (int i = 0; i < 100; ++i) {
+    quality.sample(120, 0, true);
+  }
+  EXPECT_EQ(quality.percent, 75);
+  EXPECT_TRUE(quality.sample(120, 20, true));
+  EXPECT_EQ(quality.percent, 60);
+  EXPECT_FALSE(quality.sample(120, 0, true));
+  EXPECT_EQ(quality.percent, 60);
+  EXPECT_FALSE(quality.sample(120, 0));
+  EXPECT_FALSE(quality.sample(120, 0));
+  EXPECT_TRUE(quality.sample(120, 0));
+  EXPECT_EQ(quality.percent, 65);
+}

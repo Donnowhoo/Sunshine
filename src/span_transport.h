@@ -10,6 +10,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <string_view>
 
 namespace span_transport {
@@ -84,9 +85,10 @@ namespace span_transport {
    * @param bytes Wire packet size in bytes.
    * @param packets Total packet count including repair packets in all blocks.
    * @param recovering Temporarily smooth large bursts following a distinct lost frame.
+   * @param bound_tail Keep the original final batch deadline unless the client reports persistent queueing.
    * @return An empty plan for small updates or a shared sender. The first batch never waits.
    */
-  inline pacing_t single_pacing(unsigned sessions, int kbps, int fps, std::size_t bytes, std::size_t packets, bool recovering = false) {
+  inline pacing_t single_pacing(unsigned sessions, int kbps, int fps, std::size_t bytes, std::size_t packets, bool recovering = false, bool bound_tail = false) {
     auto plan = pacing(true, sessions, kbps, fps, bytes);
     if (!plan.batch || packets <= plan.batch || packets > 4096) {
       return {};
@@ -95,9 +97,17 @@ namespace span_transport {
     // keyframes instead of sending the remaining repair packets all at once.
     const bool spread = recovering && packets >= 32;
     const std::size_t groups = spread ? 12 : 8;
-    plan.limit = std::chrono::nanoseconds {spread ? std::min(6000000, 375000000 / fps) : std::min(4000000, 250000000 / fps)};
+    const auto regular_batch = std::max(plan.batch, std::min<std::size_t>(24, (packets + 7) / 8));
+    plan.limit = std::chrono::nanoseconds {spread && !bound_tail ? std::min(6000000, 375000000 / fps) : std::min(4000000, 250000000 / fps)};
     plan.batch = std::max(plan.batch, std::min<std::size_t>(24, (packets + groups - 1) / groups));
     plan.per_packet = std::min(plan.per_packet, plan.limit / static_cast<std::int64_t>(packets));
+    if (spread && bound_tail && plan.batch != regular_batch) {
+      const auto old_last = (packets - 1) / regular_batch * regular_batch;
+      const auto new_last = (packets - 1) / plan.batch * plan.batch;
+      if (new_last > old_last) {
+        plan.per_packet = plan.offset(old_last) / static_cast<std::int64_t>(new_last);
+      }
+    }
     return plan;
   }
 
@@ -106,6 +116,47 @@ namespace span_transport {
    */
   struct feedback_t {
     bool adaptive {};  ///< Only an explicit automatic client may change the encoder bitrate.
+
+    bool delay_enabled {};  ///< Only for an explicitly negotiated automatic Windows desktop stream.
+    std::atomic<std::int64_t> pressure_until {};  ///< Monotonic millisecond expiry shared by control, video and encoder threads.
+
+    /// @brief Current monotonic timestamp in milliseconds.
+    static std::int64_t now_ms() {
+      return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    }
+
+    /**
+     * @brief Consume the eight-byte DTP5 signal on this session only, before input dispatch.
+     * @param bytes Decrypted control-channel payload with big-endian length and little-endian magic.
+     * @param now Monotonic time in milliseconds.
+     * @return True only for a valid advisory signal on an eligible stream.
+     */
+    bool mark_delay(std::span<const std::uint8_t> bytes, std::int64_t now) {
+      constexpr std::uint32_t magic = 0x44545035;  ///< Desktop pressure indication, no input or timing data.
+      if (!delay_enabled || !adaptive || bytes.size() != 8 || bytes[0] || bytes[1] || bytes[2] || bytes[3] != 4 || bytes[4] != (magic & 255) || bytes[5] != ((magic >> 8) & 255) || bytes[6] != ((magic >> 16) & 255) || bytes[7] != (magic >> 24)) {
+        return false;
+      }
+      pressure_until.store(now + 2100, std::memory_order_relaxed);
+      return true;
+    }
+
+    /**
+     * @brief Count each fresh advisory at most once across encoder sampling intervals.
+     * @param now Monotonic timestamp in milliseconds.
+     * @param seen Last expiry observed by this encoder.
+     * @return True for a fresh negotiated advisory.
+     */
+    bool consume_delay(std::int64_t now, std::int64_t &seen) const {
+      const auto until = pressure_until.load(std::memory_order_relaxed);
+      const bool fresh = delay_enabled && adaptive && until > now && until != seen;
+      seen = until;
+      return fresh;
+    }
+
+    /// @brief Check the short feedback lease without extending it or sending probes.
+    bool under_pressure(std::int64_t now) const {
+      return delay_enabled && adaptive && pressure_until.load(std::memory_order_relaxed) > now;
+    }
 
     /// @brief Consume at most one slot per encoded frame without blocking the control channel.
     bool take_recovery_frame() {
@@ -170,9 +221,10 @@ namespace span_transport {
      * @brief Evaluate a two-second sample. Sparse reports provide a lower bound on loss.
      * @param frames Number of frames encoded during the interval.
      * @param losses Number of unique unrecoverable frames reported.
+     * @param delayed Sustained loaded RTT increase validated by a negotiated desktop client.
      * @return Whether the hardware encoder should be updated.
      */
-    bool sample(unsigned frames, unsigned losses) {
+    bool sample(unsigned frames, unsigned losses, bool delayed = false) {
       const auto old = percent;
       if (frames < 20) {
         healthy = pressure = 0;
@@ -182,6 +234,12 @@ namespace span_transport {
         if (++pressure >= 2 || severe) {
           percent = std::max(60, percent - (severe ? 15 : 8));
           pressure = 0;
+        }
+      } else if (delayed) {
+        healthy = pressure = 0;
+        // A client can only slow its own automatic stream. Loss control can still go lower.
+        if (percent > 75) {
+          percent = std::max(75, percent - 8);
         }
       } else {
         pressure = 0;

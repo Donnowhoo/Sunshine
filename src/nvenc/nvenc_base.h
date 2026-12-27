@@ -351,6 +351,7 @@ namespace NVENC_NAMESPACE {
       std::shared_ptr<span_transport::feedback_t> feedback;  ///< Per-client repair counters.
       NV_ENC_INITIALIZE_PARAMS initial {};  ///< Initialization snapshot with no borrowed config pointer.
       NV_ENC_CONFIG original {};  ///< Immutable original quality ceiling.
+      std::int64_t last_pressure {};  ///< Avoid counting a single delay indication in two sampling windows.
       span_transport::quality_t quality;  ///< Rate hysteresis for this encoder only.
       std::chrono::steady_clock::time_point since {std::chrono::steady_clock::now()};  ///< Start of the current sample.
       unsigned frames {};  ///< Frames submitted during this sample.

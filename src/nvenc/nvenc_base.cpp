@@ -684,6 +684,7 @@ namespace NVENC_NAMESPACE {
       span_rate->feedback = client_config.spanFeedback;
       span_rate->feedback->video_kbps.store(0, std::memory_order_relaxed);
       span_rate->feedback->losses.store(0, std::memory_order_relaxed);
+      span_rate->feedback->pressure_until.store(0, std::memory_order_relaxed);
       BOOST_LOG(info) << (client_config.spanDisplays ? "NvEnc: dual monitor adaptive bitrate enabled" : "NvEnc: single monitor adaptive bitrate enabled");
     }
 
@@ -735,7 +736,8 @@ namespace NVENC_NAMESPACE {
     const auto frames = std::exchange(rate.frames, 1U);
     const auto losses = rate.feedback->losses.exchange(0, std::memory_order_relaxed);
     rate.since = now;
-    if (!rate.quality.sample(frames, losses)) {
+    const bool delayed = rate.feedback->consume_delay(std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count(), rate.last_pressure);
+    if (!rate.quality.sample(frames, losses, delayed)) {
       return;
     }
 
@@ -755,7 +757,7 @@ namespace NVENC_NAMESPACE {
     const auto kbps = next.rcParams.averageBitRate / 1000;
     rate.feedback->video_kbps.store(static_cast<int>(kbps), std::memory_order_relaxed);
     BOOST_LOG(info) << "NvEnc: adaptive video target " << kbps << " Kbps after " << losses
-                    << " incomplete frames reported for " << frames << " encoded";
+                    << " incomplete frames reported for " << frames << " encoded" << (delayed ? " (sustained desktop RTT)" : "");
   }
 
   ::nvenc::nvenc_encoded_frame nvenc_base::encode_frame(uint64_t frame_index, bool force_idr) {

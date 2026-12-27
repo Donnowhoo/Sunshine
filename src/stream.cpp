@@ -1291,6 +1291,10 @@ namespace stream {
         std::copy(payload.end() - 16, payload.end(), std::begin(iv));
       }
 
+      const auto &feedback = session->config.monitor.spanFeedback;
+      if (plaintext.size() == 8 && feedback && feedback->delay_enabled && feedback->mark_delay(plaintext, span_transport::feedback_t::now_ms())) {
+        return;
+      }
       input::passthrough(session->input, std::move(plaintext), session->mail, session->config.monitor.desktopPointer);
     });
 
@@ -1354,6 +1358,10 @@ namespace stream {
       // IDX_INPUT_DATA callback will attempt to decrypt unencrypted data, therefore we need pass it directly
       if (type == packetTypes[IDX_INPUT_DATA]) {
         plaintext.erase(std::begin(plaintext), std::begin(plaintext) + 4);
+        const auto &feedback = session->config.monitor.spanFeedback;
+        if (plaintext.size() == 8 && feedback && feedback->delay_enabled && feedback->mark_delay(plaintext, span_transport::feedback_t::now_ms())) {
+          return;
+        }
         input::passthrough(session->input, std::move(plaintext), session->mail, session->config.monitor.desktopPointer);
       } else {
         server->call(type, session, next_payload, true);
@@ -1851,7 +1859,9 @@ namespace stream {
               packets += span_transport::wire_packets((block->size() + blocksize - 1) / blocksize, fecPercentage, session->config.minRequiredFecPackets);
             }
             const bool recovering = monitor.desktopPointer && monitor.spanFeedback->take_recovery_frame();
-            pace = span_transport::single_pacing(sessions, bitrate, monitor.framerate, bytes, packets, recovering);
+            const bool bound_tail = recovering && monitor.spanFeedback->delay_enabled &&
+                                    !monitor.spanFeedback->under_pressure(span_transport::feedback_t::now_ms());
+            pace = span_transport::single_pacing(sessions, bitrate, monitor.framerate, bytes, packets, recovering, bound_tail);
           }
         }
         if (pace.batch) {
