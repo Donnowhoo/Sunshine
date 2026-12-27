@@ -1573,11 +1573,19 @@ namespace platf {
 
     auto const max_bufs_per_msg = send_info.payload_buffers.size() + (send_info.headers ? 1 : 0);
 
-    std::vector<WSABUF> bufs((send_info.headers ? send_info.block_count : 1) * max_bufs_per_msg);
+    // WSASendMsg below is synchronous. A paced Desktop group has at most
+    // 24 shards, each with one optional header and one payload descriptor.
+    std::array<WSABUF, 48> local_bufs;
+    std::vector<WSABUF> allocated;
+    auto *bufs = local_bufs.data();
+    if (!send_info.desktop_batch || (send_info.headers ? send_info.block_count > local_bufs.size() / 2 : max_bufs_per_msg > local_bufs.size())) {
+      allocated.resize((send_info.headers ? send_info.block_count : 1) * max_bufs_per_msg);
+      bufs = allocated.data();
+    }
     DWORD bufcount = 0;
     if (send_info.headers) {
       // Interleave buffers for headers and payloads
-      for (auto i = 0; i < send_info.block_count; i++) {
+      for (std::size_t i = 0; i < send_info.block_count; i++) {
         bufs[bufcount].buf = (char *) &send_info.headers[(send_info.block_offset + i) * send_info.header_size];
         bufs[bufcount].len = send_info.header_size;
         bufcount++;
@@ -1599,7 +1607,7 @@ namespace platf {
       }
     }
 
-    msg.lpBuffers = bufs.data();
+    msg.lpBuffers = bufs;
     msg.dwBufferCount = bufcount;
     msg.dwFlags = 0;
 

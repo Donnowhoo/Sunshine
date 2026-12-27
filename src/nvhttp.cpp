@@ -537,8 +537,6 @@ namespace nvhttp {
     launch_session->span_adaptive = launch_session->span_displays ?
                                       get_arg(args, "sunshineSpanAdaptive", "0") == "1" :
                                       launch_session->single_pacing && single_mode == "auto";
-    launch_session->desktop_pressure = launch_session->desktop_pointer_v1 && launch_session->span_adaptive &&
-                                       get_arg(args, "sunshineDesktopPressure", "") == "1";
     if (launch_session->span_displays) {
       BOOST_LOG(info) << "Client requested a spanned capture of all displays with client layout ["sv << launch_session->span_client_layout << ']';
     }
@@ -1513,9 +1511,6 @@ namespace nvhttp {
     if (launch_session->desktop_pointer_v1) {
       tree.put("root.SunshineDesktopPointer", 1);
       tree.put("root.SunshineDesktopRelative", 1);
-      if (launch_session->desktop_pressure) {
-        tree.put("root.SunshineDesktopPressure", 1);
-      }
     }
     tree.put(
       "root.sessionUrl0",
@@ -1640,9 +1635,6 @@ namespace nvhttp {
     if (launch_session->desktop_pointer_v1) {
       tree.put("root.SunshineDesktopPointer", 1);
       tree.put("root.SunshineDesktopRelative", 1);
-      if (launch_session->desktop_pressure) {
-        tree.put("root.SunshineDesktopPressure", 1);
-      }
     }
     tree.put(
       "root.sessionUrl0",

@@ -1183,7 +1183,6 @@ namespace rtsp_stream {
       if (session.span_displays || session.single_pacing) {
         config.monitor.spanFeedback = std::make_shared<span_transport::feedback_t>();
         config.monitor.spanFeedback->adaptive = session.span_adaptive;
-        config.monitor.spanFeedback->delay_enabled = session.desktop_pressure && config.monitor.desktopPointer && session.span_adaptive;
         BOOST_LOG(info) << (session.span_displays ? "Dual monitor"sv : "Single monitor"sv)
                         << ": paced video, adaptive bitrate requested: "sv << session.span_adaptive;
       }

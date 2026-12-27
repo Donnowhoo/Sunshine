@@ -1291,10 +1291,6 @@ namespace stream {
         std::copy(payload.end() - 16, payload.end(), std::begin(iv));
       }
 
-      const auto &feedback = session->config.monitor.spanFeedback;
-      if (plaintext.size() == 8 && feedback && feedback->delay_enabled && feedback->mark_delay(plaintext, span_transport::feedback_t::now_ms())) {
-        return;
-      }
       input::passthrough(session->input, std::move(plaintext), session->mail, session->config.monitor.desktopPointer);
     });
 
@@ -1358,10 +1354,6 @@ namespace stream {
       // IDX_INPUT_DATA callback will attempt to decrypt unencrypted data, therefore we need pass it directly
       if (type == packetTypes[IDX_INPUT_DATA]) {
         plaintext.erase(std::begin(plaintext), std::begin(plaintext) + 4);
-        const auto &feedback = session->config.monitor.spanFeedback;
-        if (plaintext.size() == 8 && feedback && feedback->delay_enabled && feedback->mark_delay(plaintext, span_transport::feedback_t::now_ms())) {
-          return;
-        }
         input::passthrough(session->input, std::move(plaintext), session->mail, session->config.monitor.desktopPointer);
       } else {
         server->call(type, session, next_payload, true);
@@ -1859,9 +1851,10 @@ namespace stream {
               packets += span_transport::wire_packets((block->size() + blocksize - 1) / blocksize, fecPercentage, session->config.minRequiredFecPackets);
             }
             const bool recovering = monitor.desktopPointer && monitor.spanFeedback->take_recovery_frame();
-            const bool pressure = monitor.spanFeedback->delay_enabled && monitor.spanFeedback->under_pressure(span_transport::feedback_t::now_ms());
-            const bool bound_tail = recovering && monitor.spanFeedback->delay_enabled && !pressure;
-            pace = span_transport::single_pacing(sessions, bitrate, monitor.framerate, bytes, packets, recovering || pressure, bound_tail);
+            pace = span_transport::single_pacing(sessions, bitrate, monitor.framerate, bytes, packets, recovering);
+            if (monitor.desktopPointer && fec_blocks_needed == 1 && send_batch_size >= 8 && pace.batch <= send_batch_size) {
+              span_transport::balance_desktop(pace, packets, bitrate, bytes);
+            }
           }
         }
         if (pace.batch) {
@@ -1914,9 +1907,11 @@ namespace stream {
             peer_address,
             session->video.peer.port(),
             session->localAddress,
+            monitor.desktopPointer && !monitor.spanDisplays && pace.batch > 0,
           };
 
           size_t next_shard_to_send = 0;
+          auto group_size = pace.shift ? pace.next_batch(ratecontrol_frame_packets_sent) : send_batch_size;
 
           // RTP video timestamps use a 90 KHz clock and the frame_timestamp from when the frame was captured
           // When a timestamp isn't available (duplicate frames), the timestamp from rate control is used instead.
@@ -1965,7 +1960,7 @@ namespace stream {
               session->video.cipher->encrypt(std::string_view {(char *) inspect, (size_t) blocksize}, prefix->tag.data(), (uint8_t *) inspect, &iv);
             }
 
-            if (x - next_shard_to_send + 1 >= send_batch_size || x + 1 == shards.size()) {
+            if (x - next_shard_to_send + 1 >= group_size || x + 1 == shards.size()) {
               // Do pacing within the frame.
               // Also trigger pacing before the first send_batch() of the frame
               // to account for the last send_batch() of the previous frame.
@@ -2019,6 +2014,7 @@ namespace stream {
               ratecontrol_group_packets_sent += current_batch_size;
               ratecontrol_frame_packets_sent += current_batch_size;
               next_shard_to_send = x + 1;
+              group_size = send_batch_size;
             }
           }
 

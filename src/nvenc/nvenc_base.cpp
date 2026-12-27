@@ -684,7 +684,6 @@ namespace NVENC_NAMESPACE {
       span_rate->feedback = client_config.spanFeedback;
       span_rate->feedback->video_kbps.store(0, std::memory_order_relaxed);
       span_rate->feedback->losses.store(0, std::memory_order_relaxed);
-      span_rate->feedback->pressure_until.store(0, std::memory_order_relaxed);
       BOOST_LOG(info) << (client_config.spanDisplays ? "NvEnc: dual monitor adaptive bitrate enabled" : "NvEnc: single monitor adaptive bitrate enabled");
     }
 
@@ -728,22 +727,15 @@ namespace NVENC_NAMESPACE {
   void nvenc_base::update_span_rate() {
     auto &rate = *span_rate;
     const auto now = std::chrono::steady_clock::now();
-    const bool due = now - rate.since >= std::chrono::seconds(2);
-    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
-    const bool delayed = rate.feedback->delay_enabled && rate.feedback->consume_delay(ms, rate.last_pressure);
-    const auto frames = rate.frames;
-    unsigned losses = 0;
-    if (due) {
-      rate.since = now;
-      rate.frames = 1;
-      losses = rate.feedback->losses.exchange(0, std::memory_order_relaxed);
-    } else {
+    if (now - rate.since < std::chrono::seconds(2)) {
       ++rate.frames;
-      if (!delayed) {
-        return;
-      }
+      return;
     }
-    if (!rate.quality.control(ms, delayed, due, frames, losses)) {
+
+    const auto frames = std::exchange(rate.frames, 1U);
+    const auto losses = rate.feedback->losses.exchange(0, std::memory_order_relaxed);
+    rate.since = now;
+    if (!rate.quality.sample(frames, losses)) {
       return;
     }
 
@@ -762,12 +754,8 @@ namespace NVENC_NAMESPACE {
     }
     const auto kbps = next.rcParams.averageBitRate / 1000;
     rate.feedback->video_kbps.store(static_cast<int>(kbps), std::memory_order_relaxed);
-    if (!due) {
-      BOOST_LOG(info) << "NvEnc: adaptive video target " << kbps << " Kbps on desktop queue feedback";
-    } else {
-      BOOST_LOG(info) << "NvEnc: adaptive video target " << kbps << " Kbps after " << losses
-                      << " incomplete frames reported for " << frames << " encoded" << (delayed ? " (desktop queue feedback)" : "");
-    }
+    BOOST_LOG(info) << "NvEnc: adaptive video target " << kbps << " Kbps after " << losses
+                    << " incomplete frames reported for " << frames << " encoded";
   }
 
   ::nvenc::nvenc_encoded_frame nvenc_base::encode_frame(uint64_t frame_index, bool force_idr) {

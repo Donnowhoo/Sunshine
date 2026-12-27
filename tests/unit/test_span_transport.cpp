@@ -85,6 +85,60 @@ TEST(SpanTransport, SinglePacingBoundsWaitAtHighRefreshAndMultipleBlocks) {
   }
 }
 
+TEST(SpanTransport, DesktopBatchPreservesBudgetAndShardOrder) {
+  for (const int kbps : {5000, 41388, 180000}) {
+    for (const int fps : {30, 60, 144}) {
+      for (const bool recovery : {false, true}) {
+        for (std::size_t n = 1; n <= 1024; ++n) {
+          auto plan = span_transport::single_pacing(1, kbps, fps, 1408, n, recovery);
+          const auto old = plan;
+          span_transport::balance_desktop(plan, n, kbps, 1408);
+          if (!old.batch) {
+            EXPECT_EQ(plan.batch, 0U);
+            continue;
+          }
+          std::size_t sent = 0;
+          std::size_t group = 0;
+          auto previous = plan.offset(0);
+          while (sent < n) {
+            const auto take = std::min(plan.next_batch(sent), n - sent);
+            EXPECT_TRUE(take && take <= 24);
+            if (!take) {
+              break;
+            }
+            EXPECT_TRUE(plan.offset(sent) >= previous);
+            EXPECT_TRUE(plan.offset(sent) <= old.offset(group * old.batch));
+            previous = plan.offset(sent);
+            sent += take;
+            ++group;
+          }
+          EXPECT_EQ(sent, n);
+          EXPECT_TRUE(group <= (n + old.batch - 1) / old.batch);
+          EXPECT_EQ(old.limit.count(), plan.limit.count());
+        }
+      }
+    }
+  }
+}
+
+TEST(SpanTransport, DesktopBatchKeepsSlowAndSharedPaths) {
+  using namespace span_transport;
+  auto tiny = single_pacing(1, 41388, 60, 1408, 8);
+  balance_desktop(tiny, 8, 41388, 1408);
+  EXPECT_EQ(tiny.next_batch(0), 8U);
+  auto slow = single_pacing(1, 5000, 60, 1408, 8);
+  balance_desktop(slow, 8, 5000, 1408);
+  EXPECT_EQ(slow.next_batch(0), 4U);
+  auto shared = single_pacing(2, 41388, 60, 1408, 106);
+  balance_desktop(shared, 106, 41388, 1408);
+  EXPECT_EQ(shared.batch, 0U);
+  auto regular = single_pacing(1, 41388, 60, 1408, 106);
+  balance_desktop(regular, 106, 41388, 1408);
+  EXPECT_EQ(regular.next_batch(0), 8U);
+  EXPECT_EQ(regular.next_batch(8), 14U);
+  EXPECT_EQ(regular.last_start, 92U);
+}
+
 TEST(SpanTransport, RecoveryExpiresAndNeverTaxesManualOrRepairedTraffic) {
   span_transport::feedback_t auto_mode;
   span_transport::feedback_t manual;
@@ -208,105 +262,4 @@ TEST(SpanTransport, BoundsLossResponseAndGradualRecovery) {
     quality.sample(100, 0);
   }
   EXPECT_EQ(quality.percent, 100);
-}
-
-TEST(SpanTransport, BoundsDeadlineWithoutLargerRecoveryBursts) {
-  for (int fps : {30, 60, 120, 144, 240}) {
-    for (std::size_t n = 32; n <= 1020; ++n) {
-      const auto original = span_transport::single_pacing(1, 41388, fps, 1408, n);
-      const auto recovery = span_transport::single_pacing(1, 41388, fps, 1408, n, true);
-      const auto bounded = span_transport::single_pacing(1, 41388, fps, 1408, n, true, true);
-      EXPECT_EQ(bounded.batch, recovery.batch);
-      EXPECT_TRUE(bounded.offset((n - 1) / bounded.batch * bounded.batch) <= original.offset((n - 1) / original.batch * original.batch));
-    }
-  }
-  EXPECT_EQ(span_transport::single_pacing(2, 41388, 60, 1408, 96, true, true).batch, 0U);
-}
-
-TEST(SpanTransport, ConsumesOnlyNegotiatedFreshDesktopPressure) {
-  span_transport::feedback_t feedback;
-  std::uint8_t packet[] = {0, 0, 0, 4, 0x35, 0x50, 0x54, 0x44};
-  std::int64_t seen = 0;
-  feedback.adaptive = true;
-  EXPECT_FALSE(feedback.mark_delay(packet, 100));
-  feedback.adaptive = false;
-  feedback.delay_enabled = true;
-  EXPECT_FALSE(feedback.mark_delay(packet, 100));
-  feedback.adaptive = true;
-  EXPECT_FALSE(feedback.mark_delay({}, 100));
-  for (auto &byte : packet) {
-    byte ^= 1;
-    EXPECT_FALSE(feedback.mark_delay(packet, 100));
-    byte ^= 1;
-  }
-  EXPECT_FALSE(feedback.under_pressure(100));
-  EXPECT_TRUE(feedback.mark_delay(packet, 100));
-  EXPECT_TRUE(feedback.consume_delay(101, seen));
-  EXPECT_TRUE(feedback.under_pressure(2199));
-  EXPECT_FALSE(feedback.consume_delay(2101, seen));
-  EXPECT_FALSE(feedback.under_pressure(2200));
-  EXPECT_TRUE(feedback.mark_delay(packet, 3000));
-  EXPECT_FALSE(feedback.consume_delay(5100, seen));
-  EXPECT_TRUE(feedback.mark_delay(packet, 6000));
-  EXPECT_TRUE(feedback.consume_delay(6001, seen));
-}
-
-TEST(SpanTransport, SeparatesQueuePressureFromFrameLoss) {
-  span_transport::quality_t quality;
-  EXPECT_FALSE(quality.sample(5, 0, true));
-  EXPECT_EQ(quality.percent, 100);
-  EXPECT_TRUE(quality.sample(120, 0, true));
-  EXPECT_EQ(quality.percent, 92);
-  for (int i = 0; i < 100; ++i) {
-    quality.sample(120, 0, true);
-  }
-  EXPECT_EQ(quality.percent, 75);
-  EXPECT_TRUE(quality.sample(120, 20, true));
-  EXPECT_EQ(quality.percent, 60);
-  EXPECT_FALSE(quality.sample(120, 0, true));
-  EXPECT_EQ(quality.percent, 60);
-  EXPECT_FALSE(quality.sample(120, 0));
-  EXPECT_FALSE(quality.sample(120, 0));
-  EXPECT_TRUE(quality.sample(120, 0));
-  EXPECT_EQ(quality.percent, 65);
-}
-
-TEST(SpanTransport, RespondsBeforeLossWindowWithoutDoubleCounting) {
-  span_transport::quality_t quality;
-  EXPECT_TRUE(quality.control(500, true, false, 30, 0));
-  EXPECT_EQ(quality.percent, 92);
-  EXPECT_FALSE(quality.control(1249, true, false, 74, 0));
-  EXPECT_TRUE(quality.control(1250, true, false, 75, 0));
-  EXPECT_EQ(quality.percent, 84);
-  EXPECT_FALSE(quality.control(1300, false, false, 78, 0));
-  EXPECT_TRUE(quality.control(2000, true, true, 120, 12));
-  EXPECT_EQ(quality.percent, 69);
-  EXPECT_FALSE(quality.control(3000, true, false, 60, 0));
-  EXPECT_FALSE(quality.control(4000, false, true, 120, 0));
-  EXPECT_EQ(quality.healthy, 0U);
-  EXPECT_FALSE(quality.control(6000, false, true, 120, 0));
-  EXPECT_FALSE(quality.control(8000, false, true, 120, 0));
-  EXPECT_TRUE(quality.control(10000, false, true, 120, 0));
-  EXPECT_EQ(quality.percent, 74);
-}
-
-TEST(SpanTransport, TransitOnlyFloorAndLegacyRateParity) {
-  span_transport::quality_t adaptive;
-  for (int i = 1; i <= 40; ++i) {
-    adaptive.control(i * 1000, true, i % 2 == 0, 120, 0);
-  }
-  EXPECT_EQ(adaptive.percent, 75);
-  EXPECT_FALSE(adaptive.control(42000, false, true, 120, 0));
-  EXPECT_EQ(adaptive.healthy, 0U);
-  span_transport::quality_t old;
-  span_transport::quality_t revised;
-  for (unsigned i = 1; i <= 20000; ++i) {
-    const auto frames = i % 137;
-    const auto lost = (i / 13) % 9;
-    EXPECT_FALSE(revised.control(i * 2000 - 1, false, false, frames, 0));
-    EXPECT_EQ(old.sample(frames, lost), revised.control(i * 2000, false, true, frames, lost));
-    EXPECT_EQ(old.percent, revised.percent);
-    EXPECT_EQ(old.pressure, revised.pressure);
-    EXPECT_EQ(old.healthy, revised.healthy);
-  }
 }

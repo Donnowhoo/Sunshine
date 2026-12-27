@@ -1346,6 +1346,7 @@ namespace platf {
     boost::asio::ip::address &target_address;  ///< Destination IP address for outgoing packets.
     uint16_t target_port;  ///< Destination UDP port for outgoing packets.
     boost::asio::ip::address &source_address;  ///< Local source IP address for outgoing packets.
+    bool desktop_batch {};  ///< Use bounded scratch descriptors for negotiated desktop bursts.
 
     /**
      * @brief Locate a payload region without changing the batch descriptor or its buffers.
